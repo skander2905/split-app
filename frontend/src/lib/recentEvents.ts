@@ -34,10 +34,12 @@ function parse(raw: string | null): RecentEvent[] {
   try {
     const data: unknown = JSON.parse(raw);
     if (!Array.isArray(data)) return EMPTY;
+    const now = Date.now();
     const seen = new Set<string>();
     return data
       .filter(isRecentEvent)
-      .map(({ slug, name, openedAt }) => ({ slug, name, openedAt }))
+      // A clock set back must not pin an entry to the top.
+      .map(({ slug, name, openedAt }) => ({ slug, name, openedAt: Math.min(openedAt, now) }))
       .sort((a, b) => b.openedAt - a.openedAt)
       .filter((e) => !seen.has(e.slug) && seen.add(e.slug))
       .slice(0, MAX_RECENT_EVENTS);
@@ -81,6 +83,14 @@ export function rememberEvent(event: { slug: string; name: string }, now = Date.
       MAX_RECENT_EVENTS,
     ),
   );
+}
+
+/** Updates the stored name without re-adding an event the user chose to forget. */
+export function syncRecentEventName(slug: string, name: string): void {
+  const list = getRecentEvents();
+  const current = list.find((e) => e.slug === slug);
+  if (!name || !current || current.name === name) return;
+  save(list.map((e) => (e.slug === slug ? { ...e, name } : e)));
 }
 
 /** Removes the event from this device's list only; the event itself is untouched. */

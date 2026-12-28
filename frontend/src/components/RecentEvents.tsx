@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { X } from 'lucide-react';
 import { forgetEvent, useRecentEvents, type RecentEvent } from '@/lib/recentEvents';
@@ -23,6 +23,8 @@ export function RecentEvents() {
   // Kept after closing so the name doesn't vanish during the dialog's exit animation.
   const [pending, setPending] = useState<RecentEvent | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const removedRef = useRef(false);
 
   const visible = showAll ? events : events.slice(0, COLLAPSED_COUNT);
 
@@ -31,7 +33,12 @@ export function RecentEvents() {
       {events.length > 0 && (
         <section className="mt-6 w-full max-w-md" aria-labelledby="recent-events-title">
           <div className="flex items-baseline justify-between gap-3 px-1 mb-2">
-            <h2 id="recent-events-title" className="text-sm font-medium">
+            <h2
+              id="recent-events-title"
+              ref={headingRef}
+              tabIndex={-1}
+              className="text-sm font-medium focus:outline-none"
+            >
               Recent events
             </h2>
             <span className="text-xs text-muted-foreground">Opened on this device</span>
@@ -42,7 +49,7 @@ export function RecentEvents() {
               <li key={event.slug} className="flex items-center gap-1 pr-2">
                 <Link
                   to={`/event/${encodeURIComponent(event.slug)}`}
-                  className="flex-1 min-w-0 px-4 py-2.5 transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:bg-accent"
+                  className="flex-1 min-w-0 px-4 py-2.5 transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   <p className="text-sm font-medium truncate">{event.name}</p>
                   <p className="text-xs text-muted-foreground mt-0.5">
@@ -73,6 +80,7 @@ export function RecentEvents() {
               variant="ghost"
               size="sm"
               className="mt-1 w-full text-muted-foreground"
+              aria-expanded={showAll}
               onClick={() => setShowAll((v) => !v)}
             >
               {showAll ? 'Show fewer' : `Show all ${events.length}`}
@@ -82,7 +90,15 @@ export function RecentEvents() {
       )}
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent
+          onCloseAutoFocus={(e) => {
+            if (!removedRef.current) return;
+            removedRef.current = false;
+            // The row's button that opened the dialog is gone; don't drop focus on <body>.
+            e.preventDefault();
+            (headingRef.current ?? document.getElementById('event-name'))?.focus();
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>Remove “{pending?.name}” from this list?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -92,7 +108,13 @@ export function RecentEvents() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => pending && forgetEvent(pending.slug)}>
+            <AlertDialogAction
+              onClick={() => {
+                if (!pending) return;
+                removedRef.current = true;
+                forgetEvent(pending.slug);
+              }}
+            >
               Remove from list
             </AlertDialogAction>
           </AlertDialogFooter>
