@@ -17,11 +17,29 @@ import {
   Clock,
   X,
   ChevronDown,
+  Coins,
+  ArrowLeftRight,
+  RotateCcw,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { useEvent } from '@/hooks/useEvent';
+import { useEvent, type ExpenseInput } from '@/hooks/useEvent';
 import { formatCurrency } from '@/lib/utils';
-import type { Expense, ExpenseSnapshot, HistoryEntry, ParticipantSnapshot } from '@/types';
+import {
+  DEFAULT_CURRENCY,
+  formatRate,
+  isCustomRate,
+  quoteFor,
+  rateBetween,
+} from '@/lib/currencies';
+import type {
+  CurrencySnapshot,
+  Expense,
+  ExpenseSnapshot,
+  HistoryEntry,
+  ParticipantSnapshot,
+  RateSnapshot,
+  RatesMap,
+} from '@/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -57,6 +75,7 @@ import {
 } from '@/components/ui/select';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { CurrencySelect } from '@/components/CurrencySelect';
 
 // ─── Relative time helper ─────────────────────────────────────────────────────
 
@@ -73,23 +92,39 @@ function relativeTime(iso: string): string {
 
 // ─── Expense Form (shared by Add + Edit dialogs) ──────────────────────────────
 
-interface ExpenseFormProps {
+interface ExpenseFormData {
+  title: string;
+  amount: string;
+  currency: string;
+  paidById: string;
+  selectedIds: string[];
+}
+
+/** What the expense dialogs need to know about the event's currencies. */
+interface CurrencyProps {
+  /** Currency a new expense starts in. */
+  currency: string;
+  /** Currencies the event already uses, listed first in the picker. */
+  usedCurrencies: string[];
+  /** The server can only save the event currency. */
+  currencyLocked?: boolean;
+}
+
+interface ExpenseFormProps extends CurrencyProps {
   participants: { id: string; name: string }[];
-  initial?: { title: string; amount: string; paidById: string; selectedIds: string[] };
+  initial?: ExpenseFormData;
   loading: boolean;
   error: string | null;
-  onSubmit: (data: {
-    title: string;
-    amount: string;
-    paidById: string;
-    selectedIds: string[];
-  }) => void;
+  onSubmit: (data: ExpenseFormData) => void;
   submitLabel: string;
 }
 
 function ExpenseForm({
   participants,
   initial,
+  currency: defaultCurrency,
+  usedCurrencies,
+  currencyLocked,
   loading,
   error,
   onSubmit,
@@ -97,6 +132,7 @@ function ExpenseForm({
 }: ExpenseFormProps) {
   const [title, setTitle] = useState(initial?.title ?? '');
   const [amount, setAmount] = useState(initial?.amount ?? '');
+  const [currency, setCurrency] = useState(initial?.currency ?? defaultCurrency);
   const [paidById, setPaidById] = useState(initial?.paidById ?? '');
   const [selectedIds, setSelectedIds] = useState<string[]>(
     initial?.selectedIds ?? participants.map((p) => p.id),
@@ -107,10 +143,11 @@ function ExpenseForm({
     if (initial) {
       setTitle(initial.title);
       setAmount(initial.amount);
+      setCurrency(initial.currency);
       setPaidById(initial.paidById);
       setSelectedIds(initial.selectedIds);
     }
-  }, [initial?.title, initial?.amount, initial?.paidById]);
+  }, [initial?.title, initial?.amount, initial?.currency, initial?.paidById]);
 
   const toggle = (id: string) =>
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -121,12 +158,12 @@ function ExpenseForm({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSubmit({ title, amount, paidById, selectedIds });
+    onSubmit({ title, amount, currency, paidById, selectedIds });
   };
 
   const perPerson =
     amount && !isNaN(parseFloat(amount)) && selectedIds.length > 0
-      ? formatCurrency(parseFloat(amount) / selectedIds.length)
+      ? formatCurrency(parseFloat(amount) / selectedIds.length, currency)
       : null;
 
   // Scroll affordance for the participant list (fades + chevron when there's more)
@@ -159,17 +196,23 @@ function ExpenseForm({
 
       <div className="space-y-2">
         <Label htmlFor="exp-amount">Amount</Label>
-        <div className="relative">
-          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm">
-            TND
-          </span>
+        <div className="flex gap-2">
+          <CurrencySelect
+            value={currency}
+            onChange={setCurrency}
+            disabled={loading || currencyLocked}
+            pinned={usedCurrencies}
+            compact
+            className="w-24 shrink-0"
+            aria-label="Expense currency"
+          />
           <Input
             id="exp-amount"
             type="number"
             step="0.01"
             min="0.01"
             placeholder="0.00"
-            className="pl-12"
+            className="min-w-0 flex-1"
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
             disabled={loading}
@@ -257,28 +300,24 @@ function ExpenseForm({
 
 // ─── Add Expense Dialog ───────────────────────────────────────────────────────
 
-interface AddExpenseDialogProps {
+interface AddExpenseDialogProps extends CurrencyProps {
   participants: { id: string; name: string }[];
-  onAdd: (data: {
-    title: string;
-    amount: number;
-    paidById: string;
-    participantIds: string[];
-  }) => Promise<unknown>;
+  onAdd: (data: ExpenseInput) => Promise<unknown>;
 }
 
-function AddExpenseDialog({ participants, onAdd }: AddExpenseDialogProps) {
+function AddExpenseDialog({
+  participants,
+  currency,
+  usedCurrencies,
+  currencyLocked,
+  onAdd,
+}: AddExpenseDialogProps) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [formKey, setFormKey] = useState(0);
 
-  const handleSubmit = async (raw: {
-    title: string;
-    amount: string;
-    paidById: string;
-    selectedIds: string[];
-  }) => {
+  const handleSubmit = async (raw: ExpenseFormData) => {
     const parsed = parseFloat(raw.amount);
     if (!raw.title.trim()) return setError('Title is required.');
     if (isNaN(parsed) || parsed <= 0) return setError('Enter a valid amount.');
@@ -291,6 +330,7 @@ function AddExpenseDialog({ participants, onAdd }: AddExpenseDialogProps) {
       await onAdd({
         title: raw.title.trim(),
         amount: parsed,
+        currency: raw.currency,
         paidById: raw.paidById,
         participantIds: raw.selectedIds,
       });
@@ -319,6 +359,9 @@ function AddExpenseDialog({ participants, onAdd }: AddExpenseDialogProps) {
         <ExpenseForm
           key={formKey}
           participants={participants}
+          currency={currency}
+          usedCurrencies={usedCurrencies}
+          currencyLocked={currencyLocked}
           loading={loading}
           error={error}
           onSubmit={handleSubmit}
@@ -331,16 +374,20 @@ function AddExpenseDialog({ participants, onAdd }: AddExpenseDialogProps) {
 
 // ─── Edit Expense Dialog ──────────────────────────────────────────────────────
 
-interface EditExpenseDialogProps {
+interface EditExpenseDialogProps extends CurrencyProps {
   expense: Expense;
   participants: { id: string; name: string }[];
-  onEdit: (
-    expenseId: string,
-    data: { title: string; amount: number; paidById: string; participantIds: string[] },
-  ) => Promise<unknown>;
+  onEdit: (expenseId: string, data: ExpenseInput) => Promise<unknown>;
 }
 
-function EditExpenseDialog({ expense, participants, onEdit }: EditExpenseDialogProps) {
+function EditExpenseDialog({
+  expense,
+  participants,
+  currency,
+  usedCurrencies,
+  currencyLocked,
+  onEdit,
+}: EditExpenseDialogProps) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -348,16 +395,12 @@ function EditExpenseDialog({ expense, participants, onEdit }: EditExpenseDialogP
   const initial = {
     title: expense.title,
     amount: expense.amount.toString(),
+    currency: expense.currency,
     paidById: expense.paidById,
     selectedIds: expense.splits.map((s) => s.participantId),
   };
 
-  const handleSubmit = async (raw: {
-    title: string;
-    amount: string;
-    paidById: string;
-    selectedIds: string[];
-  }) => {
+  const handleSubmit = async (raw: ExpenseFormData) => {
     const parsed = parseFloat(raw.amount);
     if (!raw.title.trim()) return setError('Title is required.');
     if (isNaN(parsed) || parsed <= 0) return setError('Enter a valid amount.');
@@ -370,6 +413,7 @@ function EditExpenseDialog({ expense, participants, onEdit }: EditExpenseDialogP
       await onEdit(expense.id, {
         title: raw.title.trim(),
         amount: parsed,
+        currency: raw.currency,
         paidById: raw.paidById,
         participantIds: raw.selectedIds,
       });
@@ -396,6 +440,9 @@ function EditExpenseDialog({ expense, participants, onEdit }: EditExpenseDialogP
         <ExpenseForm
           key={open ? 'open' : 'closed'}
           participants={participants}
+          currency={currency}
+          usedCurrencies={usedCurrencies}
+          currencyLocked={currencyLocked}
           initial={initial}
           loading={loading}
           error={error}
@@ -490,6 +537,9 @@ function HistoryLog({ history }: { history: HistoryEntry[] }) {
       {history.map((entry) => {
         const isUndone = !!entry.undoneAt;
         const isParticipant = entry.action === 'REMOVE_PARTICIPANT';
+        const isCurrency = entry.action === 'CHANGE_CURRENCY';
+        const isRate = entry.action === 'CHANGE_RATE';
+        const isSetting = isCurrency || isRate;
 
         const actionLabel =
           entry.action === 'ADD'
@@ -498,6 +548,10 @@ function HistoryLog({ history }: { history: HistoryEntry[] }) {
             ? 'Edited'
             : entry.action === 'DELETE'
             ? 'Deleted'
+            : isCurrency
+            ? 'Currency'
+            : isRate
+            ? 'Rate'
             : 'Removed';
         const actionColor =
           entry.action === 'ADD'
@@ -506,14 +560,28 @@ function HistoryLog({ history }: { history: HistoryEntry[] }) {
             ? 'text-destructive'
             : entry.action === 'REMOVE_PARTICIPANT'
             ? 'text-amber-600'
+            : isSetting
+            ? 'text-violet-600'
             : 'text-blue-600';
 
         // Participant removals store a { id, name } snapshot; expense actions an ExpenseSnapshot.
-        const expenseSnap = isParticipant
-          ? null
-          : ((entry.data ?? entry.prevData) as ExpenseSnapshot | null);
+        const expenseSnap =
+          isParticipant || isSetting
+            ? null
+            : ((entry.data ?? entry.prevData) as ExpenseSnapshot | null);
+        const rate = isRate ? (entry.data as RateSnapshot | null) : null;
+        const rateAmount = rate?.amount ?? 1;
+        const prevRate = isRate ? (entry.prevData as RateSnapshot | null)?.rate ?? null : null;
         const label = isParticipant
           ? (entry.data as ParticipantSnapshot | null)?.name ?? '—'
+          : isCurrency
+          ? `${(entry.prevData as CurrencySnapshot | null)?.currency ?? '?'} → ${
+              (entry.data as CurrencySnapshot | null)?.currency ?? '?'
+            }`
+          : rate
+          ? `${rateAmount} ${rate.from} = ${
+              rate.rate != null ? formatRate(rate.rate * rateAmount) : '?'
+            } ${rate.to}`
           : expenseSnap?.title ?? '—';
 
         return (
@@ -523,16 +591,22 @@ function HistoryLog({ history }: { history: HistoryEntry[] }) {
               isUndone ? 'opacity-40 bg-muted/30' : 'bg-background'
             }`}
           >
-            <span className={`font-medium shrink-0 w-14 ${actionColor}`}>{actionLabel}</span>
+            <span className={`font-medium shrink-0 w-16 ${actionColor}`}>{actionLabel}</span>
             <span className={`flex-1 truncate ${isUndone ? 'line-through' : ''}`}>
               {label}
               {isParticipant && (
                 <span className="text-xs text-muted-foreground"> · participant</span>
               )}
+              {rate && (
+                <span className="text-xs text-muted-foreground">
+                  {rate.official ? ' · official' : ''}
+                  {prevRate != null ? ` · was ${formatRate(prevRate * rateAmount)}` : ''}
+                </span>
+              )}
             </span>
             {expenseSnap && (
               <span className="tabular-nums text-muted-foreground shrink-0">
-                {formatCurrency(expenseSnap.amount)}
+                {formatCurrency(expenseSnap.amount, expenseSnap.currency ?? DEFAULT_CURRENCY)}
               </span>
             )}
             <span className="text-xs text-muted-foreground shrink-0">
@@ -610,6 +684,182 @@ function SectionCard({
   );
 }
 
+// ─── Exchange rate row ────────────────────────────────────────────────────────
+
+interface RateRowProps {
+  code: string;
+  eventCurrency: string;
+  rates: RatesMap;
+  onSet: (from: string, to: string, rate: number, amount: number) => Promise<void>;
+  onReset: (code: string) => Promise<void>;
+  /** Recorded payments: a new rate changes what each of them is worth. */
+  paymentCount: number;
+}
+
+function RateRow({ code, eventCurrency, rates, onSet, onReset, paymentCount }: RateRowProps) {
+  const known = rateBetween(rates, code, eventCurrency);
+  const quote = quoteFor(rates, code, eventCurrency);
+  // Shown the way it was last typed, else the stronger currency on the left.
+  const [flipped, setFlipped] = useState(false);
+  const codeOnLeft = (quote ? quote.from === code : known == null || known >= 1) !== flipped;
+  const [from, to] = codeOnLeft ? [code, eventCurrency] : [eventCurrency, code];
+  const current = rateBetween(rates, from, to);
+
+  // "amount from = value to": both sides can be typed, e.g. 10 DZD = 0.14 TND.
+  const savedAmount = String(quote && quote.from === from ? quote.amount : 1);
+  const [amountDraft, setAmountDraft] = useState<string | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<(() => Promise<void>) | null>(null);
+
+  const amount = parseFloat(amountDraft ?? savedAmount);
+  const shown = current != null && amount > 0 ? formatRate(current * amount) : '';
+
+  const missing = known == null;
+  const custom = isCustomRate(rates, code, eventCurrency);
+  const dirty =
+    (amountDraft != null && amountDraft !== savedAmount) || (draft != null && draft !== shown);
+
+  const clearDrafts = () => {
+    setAmountDraft(null);
+    setDraft(null);
+    setError(null);
+  };
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+      clearDrafts();
+      setFlipped(false); // the saved quote now carries the direction
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the rate.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** A rate change that touches recorded payments is confirmed first. */
+  const changeRate = (action: () => Promise<void>) =>
+    paymentCount > 0 && !missing ? setPending(() => action) : run(action);
+
+  const save = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dirty) return;
+    if (!(amount > 0)) return setError('Enter an amount above 0.');
+    // Untouched right side: keep the exact rate, not its rounded display.
+    const rate = draft != null ? parseFloat(draft) / amount : current;
+    if (rate == null || !(rate > 0)) return setError('Enter a rate above 0.');
+    // Only the amount on the left changed: same rate, nothing to confirm.
+    (draft != null ? changeRate : run)(() => onSet(from, to, rate, amount));
+  };
+
+  return (
+    <li className="rounded-lg border px-3 py-2.5">
+      <form onSubmit={save} className="flex flex-wrap items-center gap-2">
+        <Input
+          type="number"
+          inputMode="decimal"
+          step="any"
+          min="0"
+          aria-label={`Amount in ${from}`}
+          className="h-8 w-16 px-2 tabular-nums"
+          value={amountDraft ?? savedAmount}
+          onChange={(e) => setAmountDraft(e.target.value)}
+          disabled={busy}
+        />
+        <span className="text-sm font-medium shrink-0">{from} =</span>
+        <Input
+          type="number"
+          inputMode="decimal"
+          step="any"
+          min="0"
+          placeholder="Rate"
+          aria-label={`Amount in ${to}`}
+          className="h-8 w-24 px-2 tabular-nums"
+          value={draft ?? shown}
+          onChange={(e) => setDraft(e.target.value)}
+          disabled={busy}
+        />
+        <span className="text-sm font-medium shrink-0">{to}</span>
+
+        <div className="ml-auto flex items-center gap-1.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 text-muted-foreground"
+            title="Swap direction"
+            disabled={busy}
+            onClick={() => {
+              setFlipped((f) => !f);
+              clearDrafts();
+            }}
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" />
+          </Button>
+          {dirty ? (
+            <Button type="submit" size="sm" className="h-8" disabled={busy}>
+              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Save'}
+            </Button>
+          ) : (
+            <>
+              <Badge variant={missing ? 'destructive' : custom ? 'default' : 'secondary'}>
+                {missing ? 'Rate needed' : custom ? 'Custom' : 'Official'}
+              </Badge>
+              {(missing || custom) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 text-muted-foreground"
+                  title="Use the official rate"
+                  disabled={busy}
+                  onClick={() => changeRate(() => onReset(code))}
+                >
+                  {busy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  )}
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      </form>
+      {error && <p className="text-xs text-destructive mt-1.5">{error}</p>}
+
+      <AlertDialog open={pending != null} onOpenChange={(open) => !open && setPending(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Change the {code} rate?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {paymentCount === 1
+                ? '1 recorded payment will be counted'
+                : `${paymentCount} recorded payments will be counted`}{' '}
+              at the new rate. Debts that were settled can come back.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (pending) run(pending);
+                setPending(null);
+              }}
+            >
+              Change rate
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </li>
+  );
+}
+
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function EventPage() {
@@ -623,6 +873,9 @@ export default function EventPage() {
     loading,
     error,
     renameEvent,
+    changeCurrency,
+    setRate,
+    resetRate,
     addParticipant,
     removeParticipant,
     addExpense,
@@ -654,6 +907,20 @@ export default function EventPage() {
   const [copied, setCopied] = useState(false);
   const [undoLoading, setUndoLoading] = useState(false);
   const [redoLoading, setRedoLoading] = useState(false);
+  const [currencyLoading, setCurrencyLoading] = useState(false);
+  const [currencyError, setCurrencyError] = useState<string | null>(null);
+
+  const handleChangeCurrency = async (code: string) => {
+    setCurrencyLoading(true);
+    setCurrencyError(null);
+    try {
+      await changeCurrency(code);
+    } catch (err) {
+      setCurrencyError(err instanceof Error ? err.message : 'Could not change the currency.');
+    } finally {
+      setCurrencyLoading(false);
+    }
+  };
 
   const handleAddParticipant = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -735,7 +1002,31 @@ export default function EventPage() {
     );
   }
 
-  const totalSpent = event.expenses.reduce((sum, e) => sum + e.amount, 0);
+  const payments = settlement?.payments ?? [];
+  const usedCurrencies = [
+    ...new Set([
+      event.currency,
+      ...event.expenses.map((e) => e.currency),
+      ...payments.map((p) => p.currency),
+    ]),
+  ];
+  const otherCurrencies = usedCurrencies.filter((c) => c !== event.currency);
+  const missingRates = settlement?.missingRates ?? [];
+  // Settlement amounts come back in the currency they were computed in.
+  const settleCurrency = settlement?.currency ?? event.currency;
+
+  /** Amount in the event currency, or null while its rate is unknown. */
+  const toEventCurrency = (amount: number, currency: string) => {
+    const rate = rateBetween(event.rates, currency, event.currency);
+    return rate == null ? null : amount * rate;
+  };
+  const converted = event.expenses.map((e) => toEventCurrency(e.amount, e.currency));
+  const totalSpent = converted.includes(null)
+    ? '—'
+    : formatCurrency(
+        converted.reduce<number>((sum, v) => sum + (v ?? 0), 0),
+        event.currency,
+      );
   const hasSettlements = (settlement?.transactions?.length ?? 0) > 0;
 
   return (
@@ -783,7 +1074,7 @@ export default function EventPage() {
               )}
               <p className="text-xs text-muted-foreground hidden sm:block">
                 {event.participants.length} participant{event.participants.length !== 1 ? 's' : ''}{' '}
-                · {formatCurrency(totalSpent)} total
+                · {totalSpent} total
               </p>
             </div>
           </div>
@@ -811,7 +1102,13 @@ export default function EventPage() {
               )}
             </Button>
 
-            <AddExpenseDialog participants={event.participants} onAdd={addExpense} />
+            <AddExpenseDialog
+              participants={event.participants}
+              currency={event.currency}
+              usedCurrencies={usedCurrencies}
+              currencyLocked={event.singleCurrency}
+              onAdd={addExpense}
+            />
           </div>
         </div>
       </header>
@@ -823,7 +1120,7 @@ export default function EventPage() {
           {[
             { icon: Users, label: 'Participants', value: event.participants.length },
             { icon: Receipt, label: 'Expenses', value: event.expenses.length },
-            { icon: TrendingUp, label: 'Total spent', value: formatCurrency(totalSpent) },
+            { icon: TrendingUp, label: 'Total spent', value: totalSpent },
           ].map(({ icon: Icon, label, value }) => (
             <Card key={label} className="text-center">
               <CardContent className="pt-4 pb-3 px-2 sm:px-3">
@@ -913,13 +1210,23 @@ export default function EventPage() {
                           </p>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
-                          <span className="font-semibold text-sm tabular-nums">
-                            {formatCurrency(expense.amount)}
-                          </span>
+                          <div className="text-right">
+                            <p className="font-semibold text-sm tabular-nums">
+                              {formatCurrency(expense.amount, expense.currency)}
+                            </p>
+                            {expense.currency !== event.currency && converted[idx] != null && (
+                              <p className="text-xs text-muted-foreground tabular-nums">
+                                ≈ {formatCurrency(converted[idx]!, event.currency)}
+                              </p>
+                            )}
+                          </div>
                           {/* Edit */}
                           <EditExpenseDialog
                             expense={expense}
                             participants={event.participants}
+                            currency={event.currency}
+                            usedCurrencies={usedCurrencies}
+                            currencyLocked={event.singleCurrency}
                             onEdit={editExpense}
                           />
                           {/* Delete */}
@@ -933,7 +1240,7 @@ export default function EventPage() {
                               <AlertDialogHeader>
                                 <AlertDialogTitle>Delete expense?</AlertDialogTitle>
                                 <AlertDialogDescription>
-                                  <strong>{expense.title}</strong> ({formatCurrency(expense.amount)}) will be removed.
+                                  <strong>{expense.title}</strong> ({formatCurrency(expense.amount, expense.currency)}) will be removed.
                                   You can undo this with the undo button.
                                 </AlertDialogDescription>
                               </AlertDialogHeader>
@@ -954,6 +1261,70 @@ export default function EventPage() {
           </SectionCard>
         </div>
 
+        {/* Currency & exchange rates */}
+        {!event.singleCurrency && (
+        <SectionCard
+          icon={Coins}
+          title="Currency"
+          description={`Balances and settlements are shown in ${event.currency}. Each expense keeps the currency it was paid in.`}
+          storageKey="currency"
+          contentClassName="space-y-3"
+          headerActions={
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs text-muted-foreground hidden sm:inline">Settle in</span>
+              {currencyLoading && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+              <CurrencySelect
+                value={event.currency}
+                onChange={handleChangeCurrency}
+                disabled={currencyLoading}
+                pinned={usedCurrencies}
+                compact
+                className="h-9 w-24"
+                aria-label="Settle in"
+              />
+            </div>
+          }
+        >
+          {currencyError && <p className="text-sm text-destructive">{currencyError}</p>}
+          {otherCurrencies.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Every expense is in {event.currency}. Add one in another currency and its exchange
+              rate shows up here.
+            </p>
+          ) : (
+            <>
+              <ul className="space-y-2">
+                {otherCurrencies.map((code) => (
+                  <RateRow
+                    key={`${code}-${event.currency}`}
+                    code={code}
+                    eventCurrency={event.currency}
+                    rates={event.rates}
+                    onSet={setRate}
+                    onReset={resetRate}
+                    paymentCount={payments.length}
+                  />
+                ))}
+              </ul>
+              <p className="text-xs text-muted-foreground">
+                Rates start at the official rate. Type the rate you really exchanged at to
+                replace it, with any amount on the left (10, 100…).
+                {payments.length > 0 &&
+                  ' Changing a rate also re-values the payments already recorded.'}{' '}
+                <a
+                  href="https://www.exchangerate-api.com"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline underline-offset-2"
+                >
+                  Rates By Exchange Rate API
+                </a>
+              </p>
+            </>
+          )}
+        </SectionCard>
+        )}
+
         {/* Settlements */}
         <SectionCard
           icon={TrendingUp}
@@ -965,6 +1336,15 @@ export default function EventPage() {
               <div className="text-center py-8 text-muted-foreground">
                 <TrendingUp className="h-8 w-8 mx-auto mb-2 opacity-30" />
                 <p className="text-sm">Add expenses to see who owes what.</p>
+              </div>
+            ) : missingRates.length > 0 ? (
+              <div className="rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3">
+                <p className="text-sm font-medium">
+                  Set the exchange rate for {missingRates.join(', ')} to see who owes what.
+                </p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  The official rate could not be loaded. Type it in the Currency section above.
+                </p>
               </div>
             ) : !hasSettlements ? (
               <div className="flex items-center gap-3 rounded-lg bg-secondary/50 px-4 py-3">
@@ -995,7 +1375,7 @@ export default function EventPage() {
                         {tx.to}
                       </span>
                       <span className="font-bold text-xs sm:text-sm tabular-nums shrink-0">
-                        {formatCurrency(tx.amount)}
+                        {formatCurrency(tx.amount, settleCurrency)}
                       </span>
                       <Button
                         size="sm"
@@ -1009,7 +1389,10 @@ export default function EventPage() {
                               fromId: tx.fromId,
                               toId: tx.toId,
                               amount: tx.amount,
+                              currency: settleCurrency,
                             });
+                          } catch {
+                            // Refused as out of date: the list now shows the current amounts.
                           } finally {
                             setSettlingIdx(null);
                           }
@@ -1042,7 +1425,7 @@ export default function EventPage() {
                             <span className={`text-xs font-semibold tabular-nums shrink-0 ${
                               b.amount > 0 ? 'text-green-600' : b.amount < 0 ? 'text-destructive' : 'text-muted-foreground'
                             }`}>
-                              {b.amount > 0 ? '+' : ''}{formatCurrency(b.amount)}
+                              {b.amount > 0 ? '+' : ''}{formatCurrency(b.amount, settleCurrency)}
                             </span>
                           </div>
                         ))}
@@ -1054,14 +1437,14 @@ export default function EventPage() {
             )}
 
             {/* Recorded settlements */}
-            {settlement?.payments && settlement.payments.length > 0 && (
+            {payments.length > 0 && (
               <>
                 <Separator className="my-4" />
                 <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">
                   Recorded payments
                 </p>
                 <ul className="space-y-1.5">
-                  {settlement.payments.map((p) => {
+                  {payments.map((p) => {
                     const fromName = event.participants.find((x) => x.id === p.fromId)?.name ?? '?';
                     const toName = event.participants.find((x) => x.id === p.toId)?.name ?? '?';
                     return (
@@ -1076,7 +1459,7 @@ export default function EventPage() {
                           <span className="font-medium">{toName}</span>
                         </span>
                         <span className="font-semibold tabular-nums ml-auto shrink-0">
-                          {formatCurrency(p.amount)}
+                          {formatCurrency(p.amount, p.currency)}
                         </span>
                         <Button
                           variant="ghost"

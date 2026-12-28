@@ -4,14 +4,19 @@ import { participantController } from '../controllers/participant.controller';
 import { expenseController } from '../controllers/expense.controller';
 import { historyController } from '../controllers/history.controller';
 import { paymentController } from '../controllers/payment.controller';
+import { rateController } from '../controllers/rate.controller';
 
 const router = Router();
 
 // ── Events ───────────────────────────────────────────────────────────────────
 router.post('/events', eventController.create);
 router.get('/events/:slug', eventController.getBySlug);
-router.patch('/events/:slug', eventController.rename);
+router.patch('/events/:slug', eventController.update);
 router.get('/events/:slug/settlements', eventController.getSettlements);
+
+// ── Exchange rates ────────────────────────────────────────────────────────────
+router.put('/events/:slug/rates', rateController.set);
+router.delete('/events/:slug/rates/:code', rateController.reset);
 
 // ── Participants ──────────────────────────────────────────────────────────────
 router.post('/events/:slug/participants', participantController.add);

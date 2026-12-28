@@ -1,11 +1,14 @@
 import prisma from '../lib/prisma';
 import { splitShares } from './expense.split';
+import { DEFAULT_CURRENCY } from './currency.convert';
 
 /** Shape stored in ExpenseHistory.data / prevData */
 export interface ExpenseSnapshot {
   id: string;
   title: string;
   amount: number;
+  /** Missing on snapshots saved before multi-currency. */
+  currency?: string;
   paidById: string;
   participantIds: string[];
   eventId: string;
@@ -16,6 +19,7 @@ export function toSnapshot(expense: {
   id: string;
   title: string;
   amount: number;
+  currency: string;
   paidById: string;
   eventId: string;
   splits: { participantId: string }[];
@@ -24,6 +28,7 @@ export function toSnapshot(expense: {
     id: expense.id,
     title: expense.title,
     amount: expense.amount,
+    currency: expense.currency,
     paidById: expense.paidById,
     eventId: expense.eventId,
     participantIds: expense.splits.map((s) => s.participantId),
@@ -44,6 +49,7 @@ export const expenseService = {
     eventId: string,
     title: string,
     amount: number,
+    currency: string,
     paidById: string,
     participantIds: string[],
   ) {
@@ -51,6 +57,7 @@ export const expenseService = {
       data: {
         title,
         amount,
+        currency,
         eventId,
         paidById,
         splits: {
@@ -71,6 +78,7 @@ export const expenseService = {
         id: snapshot.id,
         title: snapshot.title,
         amount: snapshot.amount,
+        currency: snapshot.currency ?? DEFAULT_CURRENCY,
         eventId: snapshot.eventId,
         paidById: snapshot.paidById,
         splits: {
@@ -88,6 +96,7 @@ export const expenseService = {
     expenseId: string,
     title: string,
     amount: number,
+    currency: string,
     paidById: string,
     participantIds: string[],
   ) {
@@ -99,6 +108,7 @@ export const expenseService = {
       data: {
         title,
         amount,
+        currency,
         paidById,
         splits: {
           create: splitShares(amount, participantIds),

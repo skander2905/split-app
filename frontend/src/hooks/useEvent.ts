@@ -2,6 +2,14 @@ import { useState, useEffect, useCallback } from 'react';
 import { api } from '@/lib/api';
 import type { EventData, Expense, HistoryEntry, Participant, Settlement } from '@/types';
 
+export interface ExpenseInput {
+  title: string;
+  amount: number;
+  currency: string;
+  paidById: string;
+  participantIds: string[];
+}
+
 interface UseEventReturn {
   event: EventData | null;
   settlement: Settlement | null;
@@ -13,18 +21,18 @@ interface UseEventReturn {
   renameEvent: (name: string) => Promise<void>;
   addParticipant: (name: string) => Promise<Participant>;
   removeParticipant: (participantId: string) => Promise<void>;
-  addExpense: (data: {
-    title: string;
-    amount: number;
-    paidById: string;
-    participantIds: string[];
-  }) => Promise<Expense>;
-  editExpense: (
-    expenseId: string,
-    data: { title: string; amount: number; paidById: string; participantIds: string[] },
-  ) => Promise<Expense>;
+  changeCurrency: (currency: string) => Promise<void>;
+  setRate: (from: string, to: string, rate: number, amount: number) => Promise<void>;
+  resetRate: (code: string) => Promise<void>;
+  addExpense: (data: ExpenseInput) => Promise<Expense>;
+  editExpense: (expenseId: string, data: ExpenseInput) => Promise<Expense>;
   deleteExpense: (expenseId: string) => Promise<void>;
-  settlePayment: (data: { fromId: string; toId: string; amount: number }) => Promise<void>;
+  settlePayment: (data: {
+    fromId: string;
+    toId: string;
+    amount: number;
+    currency: string;
+  }) => Promise<void>;
   unsettlePayment: (paymentId: string) => Promise<void>;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
@@ -77,6 +85,37 @@ export function useEvent(slug: string): UseEventReturn {
     setEvent((prev) => (prev ? { ...prev, name: updated.name } : prev));
   };
 
+  // ── Currency & rates ───────────────────────────────────────────────────────
+
+  const changeCurrency = async (currency: string): Promise<void> => {
+    const updated = await api.events.setCurrency(slug, currency);
+    setEvent((prev) =>
+      prev ? { ...prev, currency: updated.currency, rates: updated.rates } : prev,
+    );
+    await refreshDerived();
+  };
+
+  const setRate = async (
+    from: string,
+    to: string,
+    rate: number,
+    amount: number,
+  ): Promise<void> => {
+    const updated = await api.rates.set(slug, { from, to, rate, amount });
+    setEvent((prev) => (prev ? { ...prev, rates: updated.rates } : prev));
+    await refreshDerived();
+  };
+
+  const resetRate = async (code: string): Promise<void> => {
+    const updated = await api.rates.reset(slug, code);
+    setEvent((prev) => (prev ? { ...prev, rates: updated.rates } : prev));
+    await refreshDerived();
+  };
+
+  /** A currency the event has no rate for yet gets one server-side: reload it. */
+  const refreshAfterExpense = (currency: string) =>
+    event?.rates[currency]?.value == null ? fetchAll() : refreshDerived();
+
   // ── Participants ───────────────────────────────────────────────────────────
 
   const addParticipant = async (name: string): Promise<Participant> => {
@@ -100,31 +139,23 @@ export function useEvent(slug: string): UseEventReturn {
 
   // ── Expenses ───────────────────────────────────────────────────────────────
 
-  const addExpense = async (data: {
-    title: string;
-    amount: number;
-    paidById: string;
-    participantIds: string[];
-  }): Promise<Expense> => {
+  const addExpense = async (data: ExpenseInput): Promise<Expense> => {
     const expense = await api.expenses.add(slug, data);
     setEvent((prev) =>
       prev ? { ...prev, expenses: [expense, ...prev.expenses] } : prev,
     );
-    await refreshDerived();
+    await refreshAfterExpense(data.currency);
     return expense;
   };
 
-  const editExpense = async (
-    expenseId: string,
-    data: { title: string; amount: number; paidById: string; participantIds: string[] },
-  ): Promise<Expense> => {
+  const editExpense = async (expenseId: string, data: ExpenseInput): Promise<Expense> => {
     const updated = await api.expenses.update(slug, expenseId, data);
     setEvent((prev) =>
       prev
         ? { ...prev, expenses: prev.expenses.map((e) => (e.id === expenseId ? updated : e)) }
         : prev,
     );
-    await refreshDerived();
+    await refreshAfterExpense(data.currency);
     return updated;
   };
 
@@ -144,8 +175,15 @@ export function useEvent(slug: string): UseEventReturn {
     fromId: string;
     toId: string;
     amount: number;
+    currency: string;
   }): Promise<void> => {
-    await api.payments.create(slug, data);
+    try {
+      await api.payments.create(slug, data);
+    } catch (err) {
+      // Refused: the screen was out of date. Show what is true now.
+      await fetchAll();
+      throw err;
+    }
     await refreshDerived();
   };
 
@@ -170,8 +208,8 @@ export function useEvent(slug: string): UseEventReturn {
 
   // ── Derived flags ──────────────────────────────────────────────────────────
 
-  // Participant removals are log-only — they don't participate in undo/redo.
-  const isUndoable = (h: HistoryEntry) => h.action !== 'REMOVE_PARTICIPANT';
+  // Only expense actions can be undone; the rest of the log is read-only.
+  const isUndoable = (h: HistoryEntry) => ['ADD', 'EDIT', 'DELETE'].includes(h.action);
   const canUndo = history.some((h) => !h.undoneAt && isUndoable(h));
   const canRedo = history.some((h) => !!h.undoneAt && isUndoable(h));
 
@@ -184,6 +222,9 @@ export function useEvent(slug: string): UseEventReturn {
     loading,
     error,
     renameEvent,
+    changeCurrency,
+    setRate,
+    resetRate,
     addParticipant,
     removeParticipant,
     addExpense,

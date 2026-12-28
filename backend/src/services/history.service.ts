@@ -2,6 +2,7 @@ import prisma from '../lib/prisma';
 import { Prisma, HistoryAction } from '@prisma/client';
 import { expenseService, toSnapshot, type ExpenseSnapshot } from './expense.service';
 import type { ParticipantSnapshot } from './participant.service';
+import { DEFAULT_CURRENCY } from './currency.convert';
 
 const toJson = (v: ExpenseSnapshot | null): Prisma.InputJsonValue | undefined =>
   v ? (v as unknown as Prisma.InputJsonValue) : undefined;
@@ -15,7 +16,25 @@ const EXPENSE_ACTIONS: HistoryAction[] = [
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-export type HistorySnapshot = ExpenseSnapshot | ParticipantSnapshot;
+export interface CurrencySnapshot {
+  currency: string;
+}
+
+/** "1 from = rate to"; rate is null when there was none before. */
+export interface RateSnapshot {
+  from: string;
+  to: string;
+  rate: number | null;
+  /** Left-hand amount it was typed with ("10 from = …"); 1 when absent. */
+  amount?: number;
+  official?: boolean;
+}
+
+export type HistorySnapshot =
+  | ExpenseSnapshot
+  | ParticipantSnapshot
+  | CurrencySnapshot
+  | RateSnapshot;
 
 export interface HistoryEntry {
   id: string;
@@ -99,6 +118,24 @@ export const historyService = {
     });
   },
 
+  /** Currency and rate changes are log-only too: shown in history, not undoable. */
+  async recordSettingChange(
+    eventId: string,
+    action: 'CHANGE_CURRENCY' | 'CHANGE_RATE',
+    data: CurrencySnapshot | RateSnapshot,
+    prevData: CurrencySnapshot | RateSnapshot,
+  ) {
+    return prisma.expenseHistory.create({
+      data: {
+        eventId,
+        action,
+        expenseId: null,
+        data: data as unknown as Prisma.InputJsonValue,
+        prevData: prevData as unknown as Prisma.InputJsonValue,
+      },
+    });
+  },
+
   // ── Undo ──────────────────────────────────────────────────────────────────
 
   /**
@@ -130,6 +167,7 @@ export const historyService = {
         expenseId,
         prev.title,
         prev.amount,
+        prev.currency ?? DEFAULT_CURRENCY,
         prev.paidById,
         prev.participantIds,
       );
@@ -181,6 +219,7 @@ export const historyService = {
         expenseId,
         snap.title,
         snap.amount,
+        snap.currency ?? DEFAULT_CURRENCY,
         snap.paidById,
         snap.participantIds,
       );
