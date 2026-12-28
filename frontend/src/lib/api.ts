@@ -1,6 +1,7 @@
 import type {
   EventCurrency,
   EventData,
+  Exchange,
   Expense,
   HistoryEntry,
   Participant,
@@ -9,6 +10,7 @@ import type {
 } from '@/types';
 
 type EventSummary = EventCurrency & { id: string; name: string; slug: string };
+type WithExchanges = EventCurrency & { exchanges: Exchange[] };
 type ExpenseInput = {
   title: string;
   amount: number;
@@ -130,6 +132,21 @@ export const api = {
     /** Back to the official rate. */
     reset: (slug: string, code: string) =>
       request<EventCurrency>(`/events/${slug}/rates/${code}`, { method: 'DELETE' }),
+  },
+
+  exchanges: {
+    /** "Gave fromAmount of from, got toAmount of to"; the pair's rate becomes the average. */
+    add: (
+      slug: string,
+      data: { from: string; fromAmount: number; to: string; toAmount: number },
+    ) =>
+      request<WithExchanges>(`/events/${slug}/exchanges`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+
+    remove: (slug: string, exchangeId: string) =>
+      request<WithExchanges>(`/events/${slug}/exchanges/${exchangeId}`, { method: 'DELETE' }),
   },
 
   payments: {

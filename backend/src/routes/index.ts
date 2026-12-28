@@ -5,6 +5,7 @@ import { expenseController } from '../controllers/expense.controller';
 import { historyController } from '../controllers/history.controller';
 import { paymentController } from '../controllers/payment.controller';
 import { rateController } from '../controllers/rate.controller';
+import { exchangeController } from '../controllers/exchange.controller';
 
 const router = Router();
 
@@ -17,6 +18,8 @@ router.get('/events/:slug/settlements', eventController.getSettlements);
 // ── Exchange rates ────────────────────────────────────────────────────────────
 router.put('/events/:slug/rates', rateController.set);
 router.delete('/events/:slug/rates/:code', rateController.reset);
+router.post('/events/:slug/exchanges', exchangeController.add);
+router.delete('/events/:slug/exchanges/:exchangeId', exchangeController.remove);
 
 // ── Participants ──────────────────────────────────────────────────────────────
 router.post('/events/:slug/participants', participantController.add);

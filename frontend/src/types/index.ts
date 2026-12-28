@@ -45,7 +45,19 @@ export interface EventCurrency {
   rates: RatesMap;
 }
 
+/** Money changed during the trip: `fromAmount` given, `toAmount` received. */
+export interface Exchange {
+  id: string;
+  from: string;
+  fromAmount: number;
+  to: string;
+  toAmount: number;
+  createdAt: string;
+}
+
 export interface EventData extends EventCurrency {
+  /** Absent when the server has no exchange log yet. */
+  exchanges?: Exchange[];
   /** The server predates multi-currency: everything is saved as TND. */
   singleCurrency?: boolean;
   id: string;
@@ -124,6 +136,8 @@ export interface RateSnapshot {
   /** Left-hand amount it was typed with; 1 when absent. */
   amount?: number;
   official?: boolean;
+  /** Set when the rate is the average of this many logged exchanges. */
+  exchanges?: number;
 }
 
 export type HistorySnapshot =

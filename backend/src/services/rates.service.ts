@@ -60,17 +60,21 @@ export const ratesService = {
   /**
    * Reads, changes and saves the event's rates under a row lock: two requests
    * at the same moment would otherwise overwrite each other's rates.
-   * `change` must not wait on anything, the lock is held while it runs.
+   * `change` may use `tx` but must not wait on the network: the lock is held
+   * while it runs.
    */
-  async update<T>(eventId: string, change: (current: Current) => Change<T>): Promise<T> {
+  async update<T>(
+    eventId: string,
+    change: (current: Current, tx: Prisma.TransactionClient) => Change<T> | Promise<Change<T>>,
+  ): Promise<T> {
     return prisma.$transaction(async (tx) => {
       const [row] = await tx.$queryRaw<{ currency: string; rates: unknown }[]>`
         SELECT "currency", "rates" FROM "Event" WHERE "id" = ${eventId} FOR UPDATE`;
       if (!row) throw new Error('Event not found.');
-      const { rates, currency, result } = change({
-        currency: row.currency,
-        rates: normalizeRates(row.rates, row.currency),
-      });
+      const { rates, currency, result } = await change(
+        { currency: row.currency, rates: normalizeRates(row.rates, row.currency) },
+        tx,
+      );
       if (rates || currency) {
         await tx.event.update({
           where: { id: eventId },

@@ -158,6 +158,74 @@ export function resetPair(rates: RatesMap, code: string, eventCurrency: string):
   return { ...rates, [code]: { ...rates[code], value: base * official } };
 }
 
+/** Money changed during the trip: `fromAmount` given, `toAmount` received. */
+export interface Exchange {
+  from: string;
+  fromAmount: number;
+  to: string;
+  toAmount: number;
+}
+
+/**
+ * All exchanges between two currencies added up, in the direction of the
+ * oldest one: `given` of `from` became `got` of `to`. Null when there is none.
+ */
+export function exchangeTotals(exchanges: Exchange[], a: string, b: string) {
+  const pair = exchanges.filter(
+    (x) => (x.from === a && x.to === b) || (x.from === b && x.to === a),
+  );
+  if (pair.length === 0) return null;
+  const { from, to } = pair[0];
+  let given = 0;
+  let got = 0;
+  for (const x of pair) {
+    given += x.from === from ? x.fromAmount : x.toAmount;
+    got += x.from === from ? x.toAmount : x.fromAmount;
+  }
+  return { from, to, given, got, count: pair.length };
+}
+
+/**
+ * Sets the pair's rate to the average of its exchanges. The event currency
+ * stays fixed; between two other currencies, the one first given does.
+ * With no exchange left, the pair goes back to the official rate.
+ */
+export function applyExchanges(
+  rates: RatesMap,
+  exchanges: Exchange[],
+  a: string,
+  b: string,
+  eventCurrency: string,
+): RatesMap {
+  const totals = exchangeTotals(exchanges, a, b);
+  const keep = a === eventCurrency || b === eventCurrency ? eventCurrency : (totals?.from ?? a);
+  const move = keep === a ? b : a;
+  const kept = rates[keep]?.value ?? null;
+  const moved = rates[move]?.value ?? null;
+
+  if (!totals) {
+    const official = officialBetween(rates, move, keep);
+    return official == null || kept == null
+      ? rates
+      : { ...rates, [move]: { ...rates[move], value: kept * official } };
+  }
+
+  // Units of `move` per 1 `keep`.
+  const rate = totals.from === keep ? totals.got / totals.given : totals.given / totals.got;
+  let next: RatesMap;
+  if (kept != null) {
+    next = { ...rates, [move]: { ...(rates[move] ?? { official: null }), value: kept / rate } };
+  } else if (moved != null) {
+    next = { ...rates, [keep]: { ...(rates[keep] ?? { official: null }), value: moved * rate } };
+  } else {
+    return rates; // neither side has a rate yet to hang this one on
+  }
+  // Shown as the totals: "100 EUR = 27300 DZD".
+  return keep === eventCurrency
+    ? setQuote(next, move, { from: totals.from, amount: parseFloat(totals.given.toFixed(6)) })
+    : next;
+}
+
 /**
  * Rounds to cents without changing the total: a stray cent goes to whoever
  * was rounded the furthest, so nobody is more than a cent off.
