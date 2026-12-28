@@ -28,6 +28,8 @@ export interface RateSnapshot {
   /** Left-hand amount it was typed with ("10 from = …"); 1 when absent. */
   amount?: number;
   official?: boolean;
+  /** Set when the rate is the average of this many logged exchanges. */
+  exchanges?: number;
 }
 
 export type HistorySnapshot =

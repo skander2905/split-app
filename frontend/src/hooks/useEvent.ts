@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { api } from '@/lib/api';
+import { api, type RatePreview } from '@/lib/api';
 import type { EventData, Expense, HistoryEntry, Participant, Settlement } from '@/types';
 
 export interface ExpenseInput {
@@ -8,6 +8,13 @@ export interface ExpenseInput {
   currency: string;
   paidById: string;
   participantIds: string[];
+}
+
+export interface ExchangeInput {
+  from: string;
+  fromAmount: number;
+  to: string;
+  toAmount: number;
 }
 
 interface UseEventReturn {
@@ -24,6 +31,9 @@ interface UseEventReturn {
   changeCurrency: (currency: string) => Promise<void>;
   setRate: (from: string, to: string, rate: number, amount: number) => Promise<void>;
   resetRate: (code: string) => Promise<void>;
+  addExchange: (data: ExchangeInput) => Promise<void>;
+  previewExchange: (data: ExchangeInput) => Promise<RatePreview[]>;
+  removeExchange: (exchangeId: string) => Promise<void>;
   addExpense: (data: ExpenseInput) => Promise<Expense>;
   editExpense: (expenseId: string, data: ExpenseInput) => Promise<Expense>;
   deleteExpense: (expenseId: string) => Promise<void>;
@@ -109,6 +119,25 @@ export function useEvent(slug: string): UseEventReturn {
   const resetRate = async (code: string): Promise<void> => {
     const updated = await api.rates.reset(slug, code);
     setEvent((prev) => (prev ? { ...prev, rates: updated.rates } : prev));
+    await refreshDerived();
+  };
+
+  const addExchange = async (data: ExchangeInput): Promise<void> => {
+    const updated = await api.exchanges.add(slug, data);
+    setEvent((prev) =>
+      prev ? { ...prev, rates: updated.rates, exchanges: updated.exchanges } : prev,
+    );
+    await refreshDerived();
+  };
+
+  const previewExchange = async (data: ExchangeInput): Promise<RatePreview[]> =>
+    (await api.exchanges.preview(slug, data)).changes;
+
+  const removeExchange = async (exchangeId: string): Promise<void> => {
+    const updated = await api.exchanges.remove(slug, exchangeId);
+    setEvent((prev) =>
+      prev ? { ...prev, rates: updated.rates, exchanges: updated.exchanges } : prev,
+    );
     await refreshDerived();
   };
 
@@ -225,6 +254,9 @@ export function useEvent(slug: string): UseEventReturn {
     changeCurrency,
     setRate,
     resetRate,
+    addExchange,
+    previewExchange,
+    removeExchange,
     addParticipant,
     removeParticipant,
     addExpense,

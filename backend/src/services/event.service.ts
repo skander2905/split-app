@@ -30,6 +30,7 @@ export const eventService = {
       where: { slug },
       include: {
         participants: { orderBy: { id: 'asc' } },
+        exchanges: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
         expenses: {
           orderBy: { createdAt: 'desc' },
           include: {

@@ -1,8 +1,9 @@
 import prisma from '../lib/prisma';
 import { Prisma } from '@prisma/client';
 import {
-  fillCurrency,
   normalizeRates,
+  rebuildRates,
+  type Exchange,
   type OfficialRatio,
   type RatesMap,
 } from './currency.convert';
@@ -38,9 +39,11 @@ interface EventRates {
   id: string;
   currency: string;
   rates: RatesMap;
+  exchanges: Exchange[];
 }
 
 type Current = Pick<EventRates, 'currency' | 'rates'>;
+type Tx = Prisma.TransactionClient;
 /** What to save (nothing when both are left out) and what to hand back. */
 interface Change<T> {
   rates?: RatesMap;
@@ -60,17 +63,21 @@ export const ratesService = {
   /**
    * Reads, changes and saves the event's rates under a row lock: two requests
    * at the same moment would otherwise overwrite each other's rates.
-   * `change` must not wait on anything, the lock is held while it runs.
+   * `change` may use `tx` but must not wait on the network: the lock is held
+   * while it runs.
    */
-  async update<T>(eventId: string, change: (current: Current) => Change<T>): Promise<T> {
+  async update<T>(
+    eventId: string,
+    change: (current: Current, tx: Tx) => Change<T> | Promise<Change<T>>,
+  ): Promise<T> {
     return prisma.$transaction(async (tx) => {
       const [row] = await tx.$queryRaw<{ currency: string; rates: unknown }[]>`
         SELECT "currency", "rates" FROM "Event" WHERE "id" = ${eventId} FOR UPDATE`;
       if (!row) throw new Error('Event not found.');
-      const { rates, currency, result } = change({
-        currency: row.currency,
-        rates: normalizeRates(row.rates, row.currency),
-      });
+      const { rates, currency, result } = await change(
+        { currency: row.currency, rates: normalizeRates(row.rates, row.currency) },
+        tx,
+      );
       if (rates || currency) {
         await tx.event.update({
           where: { id: eventId },
@@ -84,9 +91,18 @@ export const ratesService = {
     });
   },
 
+  /** The event's exchange log, oldest first; read under the lock when rates depend on it. */
+  exchanges(tx: Tx, eventId: string) {
+    return tx.exchange.findMany({
+      where: { eventId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+  },
+
   /**
-   * Makes sure the event has a rate entry for each code, at the official rate
-   * when it can be fetched. Touches the database only when something is new.
+   * Makes sure the event has a rate for each code, worked out again from the
+   * official rates, typed rates and exchanges once something was missing.
+   * Touches the database only when that changes anything.
    */
   async ensure(event: EventRates, codes: string[]): Promise<RatesMap> {
     const complete = (code: string) =>
@@ -94,12 +110,12 @@ export const ratesService = {
     if (codes.every(complete)) return event.rates;
 
     const ratio = await this.official();
-    const fill = (current: Current) =>
-      codes.reduce((rates, c) => fillCurrency(rates, c, current.currency, ratio), current.rates);
-    if (same(fill(event), event.rates)) return event.rates;
+    const build = (current: Current, exchanges: Exchange[]) =>
+      rebuildRates(current.rates, exchanges, current.currency, ratio, codes);
+    if (same(build(event, event.exchanges), event.rates)) return event.rates;
 
-    return this.update(event.id, (current) => {
-      const rates = fill(current);
+    return this.update(event.id, async (current, tx) => {
+      const rates = build(current, await this.exchanges(tx, event.id));
       return same(rates, current.rates) ? { result: rates } : { rates, result: rates };
     });
   },

@@ -18,6 +18,22 @@ model Event {
   expenses     Expense[]
   payments     Payment[]
   history      ExpenseHistory[]
+  exchanges    Exchange[]
+}
+
+// Money changed during the trip: what was given and what was received.
+// The rate between the two currencies is the average of these.
+model Exchange {
+  id         String   @id @default(cuid())
+  eventId    String
+  event      Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  from       String
+  fromAmount Float
+  to         String
+  toAmount   Float
+  createdAt  DateTime @default(now())
+
+  @@index([eventId])
 }
 
 model Participant {

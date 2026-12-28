@@ -3,28 +3,34 @@ import { eventService } from '../services/event.service';
 import { ratesService } from '../services/rates.service';
 import { historyService } from '../services/history.service';
 import {
-  fillCurrency,
+  changedRates,
   isCurrencyCode,
-  quoteFor,
-  rateBetween,
-  resetPair,
-  setPairRate,
+  officialBetween,
   setQuote,
+  typeRate,
+  untypeRate,
+  type RateChange,
   type RatesMap,
 } from '../services/currency.convert';
 
-const sameRate = (a: number | null, b: number) => a != null && Math.abs(a / b - 1) < 1e-9;
 // Keeps a typo from turning every balance into 0 or Infinity.
 const inRange = (n: number) => Number.isFinite(n) && n >= 1e-9 && n <= 1e9;
 
-type Saved = { currency: string; rates: RatesMap };
-type SetResult = { error: string } | (Saved & { previous: number | null; changed: boolean });
-type ResetResult =
-  | { error: string }
-  | { unavailable: true }
-  | (Saved & {
-      log: { from: string; to: string; rate: number; amount: number; previous: number | null } | null;
-    });
+type Saved = { currency: string; rates: RatesMap; changes: RateChange[] };
+type SetResult = { error: string } | Saved;
+type ResetResult = { error: string } | { unavailable: true } | Saved;
+
+/** History gets one line per rate that moved: a typed rate can carry others with it. */
+async function logChanges(eventId: string, changes: RateChange[]) {
+  for (const { previous, source, ...change } of changes) {
+    await historyService.recordSettingChange(
+      eventId,
+      'CHANGE_RATE',
+      { ...change, ...(source === 'official' && { official: true }) },
+      { from: change.from, to: change.to, rate: previous },
+    );
+  }
+}
 
 export const rateController = {
   /**
@@ -46,38 +52,33 @@ export const rateController = {
       if (!event) return res.status(404).json({ error: 'Event not found.' });
 
       const ratio = await ratesService.official();
-      const saved = await ratesService.update<SetResult>(event.id, (current) => {
-        if (from !== current.currency && to !== current.currency) {
-          return { result: { error: `One side must be ${current.currency}.` } };
+      const saved = await ratesService.update<SetResult>(event.id, async (current, tx) => {
+        const { currency } = current;
+        if (from !== currency && to !== currency) {
+          return { result: { error: `One side must be ${currency}.` } };
         }
-        const other = from === current.currency ? to : from;
-        const before = fillCurrency(current.rates, other, current.currency, ratio);
-        const previous = rateBetween(before, from, to);
-        const changed = !sameRate(previous, rate);
+        const exchanges = await ratesService.exchanges(tx, event.id);
         const rates = setQuote(
-          changed ? setPairRate(before, from, to, rate, current.currency) : before,
-          other,
+          typeRate(current.rates, exchanges, from, to, rate, currency, ratio),
+          from === currency ? to : from,
           { from, amount },
         );
-        return { rates, result: { currency: current.currency, rates, previous, changed } };
+        const changes = changedRates(current.rates, rates, currency);
+        return { rates, result: { currency, rates, changes } };
       });
       if ('error' in saved) return res.status(400).json({ error: saved.error });
 
-      if (saved.changed) {
-        await historyService.recordSettingChange(
-          event.id,
-          'CHANGE_RATE',
-          { from, to, rate, amount },
-          { from, to, rate: saved.previous },
-        );
-      }
+      await logChanges(event.id, saved.changes);
       res.json({ currency: saved.currency, rates: saved.rates });
     } catch (err) {
       next(err);
     }
   },
 
-  /** Puts a currency back on the official rate against the event currency. */
+  /**
+   * Forgets the rate typed for a currency: it goes back to the average of its
+   * exchanges, or to the official rate when there are none.
+   */
   async reset(req: Request, res: Response, next: NextFunction) {
     try {
       const { code } = req.params;
@@ -88,35 +89,17 @@ export const rateController = {
       }
 
       const ratio = await ratesService.official();
-      const saved = await ratesService.update<ResetResult>(event.id, (current) => {
-        if (code === current.currency) return { result: { error: 'Unknown currency.' } };
-        const before = fillCurrency(
-          fillCurrency(current.rates, current.currency, current.currency, ratio),
-          code,
-          current.currency,
-          ratio,
-        );
-        const rates = resetPair(before, code, current.currency);
-        if (!rates) return { result: { unavailable: true } };
-
-        // Log it the way it is quoted, else the stronger currency on the left.
-        const quote = quoteFor(rates, code, current.currency);
-        const codeFirst = quote
-          ? quote.from === code
-          : rateBetween(rates, code, current.currency)! >= 1;
-        const [from, to] = codeFirst ? [code, current.currency] : [current.currency, code];
-        const rate = rateBetween(rates, from, to)!;
-        const previous = rateBetween(before, from, to);
-        return {
-          rates,
-          result: {
-            currency: current.currency,
-            rates,
-            log: sameRate(previous, rate)
-              ? null
-              : { from, to, rate, amount: quote?.amount ?? 1, previous },
-          },
-        };
+      const saved = await ratesService.update<ResetResult>(event.id, async (current, tx) => {
+        const { currency } = current;
+        if (code === currency) return { result: { error: 'Unknown currency.' } };
+        const exchanges = await ratesService.exchanges(tx, event.id);
+        const rates = untypeRate(current.rates, exchanges, code, currency, ratio);
+        // Nothing to fall back on: the typed rate was all there was.
+        if (rates[code].source !== 'exchanges' && officialBetween(rates, code, currency) == null) {
+          return { result: { unavailable: true } };
+        }
+        const changes = changedRates(current.rates, rates, currency);
+        return { rates, result: { currency, rates, changes } };
       });
       if ('error' in saved) return res.status(400).json({ error: saved.error });
       if ('unavailable' in saved) {
@@ -125,15 +108,7 @@ export const rateController = {
         });
       }
 
-      if (saved.log) {
-        const { previous, ...change } = saved.log;
-        await historyService.recordSettingChange(
-          event.id,
-          'CHANGE_RATE',
-          { ...change, official: true },
-          { from: change.from, to: change.to, rate: previous },
-        );
-      }
+      await logChanges(event.id, saved.changes);
       res.json({ currency: saved.currency, rates: saved.rates });
     } catch (err) {
       next(err);

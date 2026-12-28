@@ -22,17 +22,24 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { useEvent, type ExpenseInput } from '@/hooks/useEvent';
+import { useEvent, type ExchangeInput, type ExpenseInput } from '@/hooks/useEvent';
+import type { RatePreview } from '@/lib/api';
 import { formatCurrency } from '@/lib/utils';
 import {
+  COMMON_CURRENCIES,
   DEFAULT_CURRENCY,
+  exchangePairs,
+  exchangeRateText,
   formatRate,
+  hasTypedRate,
   isCustomRate,
   quoteFor,
   rateBetween,
+  rateText,
 } from '@/lib/currencies';
 import type {
   CurrencySnapshot,
+  Exchange,
   Expense,
   ExpenseSnapshot,
   HistoryEntry,
@@ -600,6 +607,9 @@ function HistoryLog({ history }: { history: HistoryEntry[] }) {
               {rate && (
                 <span className="text-xs text-muted-foreground">
                   {rate.official ? ' · official' : ''}
+                  {rate.exchanges
+                    ? ` · ${rate.exchanges} ${rate.exchanges === 1 ? 'exchange' : 'exchanges'}`
+                    : ''}
                   {prevRate != null ? ` · was ${formatRate(prevRate * rateAmount)}` : ''}
                 </span>
               )}
@@ -696,7 +706,14 @@ interface RateRowProps {
   paymentCount: number;
 }
 
-function RateRow({ code, eventCurrency, rates, onSet, onReset, paymentCount }: RateRowProps) {
+function RateRow({
+  code,
+  eventCurrency,
+  rates,
+  onSet,
+  onReset,
+  paymentCount,
+}: RateRowProps) {
   const known = rateBetween(rates, code, eventCurrency);
   const quote = quoteFor(rates, code, eventCurrency);
   // Shown the way it was last typed, else the stronger currency on the left.
@@ -718,6 +735,8 @@ function RateRow({ code, eventCurrency, rates, onSet, onReset, paymentCount }: R
 
   const missing = known == null;
   const custom = isCustomRate(rates, code, eventCurrency);
+  const fromExchanges = rates[code]?.source === 'exchanges';
+  const typed = hasTypedRate(rates, code, eventCurrency);
   const dirty =
     (amountDraft != null && amountDraft !== savedAmount) || (draft != null && draft !== shown);
 
@@ -765,7 +784,7 @@ function RateRow({ code, eventCurrency, rates, onSet, onReset, paymentCount }: R
           step="any"
           min="0"
           aria-label={`Amount in ${from}`}
-          className="h-8 w-16 px-2 tabular-nums"
+          className={`h-8 px-2 tabular-nums ${savedAmount.length > 4 ? 'w-24' : 'w-16'}`}
           value={amountDraft ?? savedAmount}
           onChange={(e) => setAmountDraft(e.target.value)}
           disabled={busy}
@@ -807,15 +826,21 @@ function RateRow({ code, eventCurrency, rates, onSet, onReset, paymentCount }: R
           ) : (
             <>
               <Badge variant={missing ? 'destructive' : custom ? 'default' : 'secondary'}>
-                {missing ? 'Rate needed' : custom ? 'Custom' : 'Official'}
+                {missing
+                  ? 'Rate needed'
+                  : fromExchanges
+                    ? 'Exchanges'
+                    : custom
+                      ? 'Custom'
+                      : 'Official'}
               </Badge>
-              {(missing || custom) && (
+              {(missing || typed) && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7 text-muted-foreground"
-                  title="Use the official rate"
+                  title={missing ? 'Use the official rate' : 'Undo the rate typed by hand'}
                   disabled={busy}
                   onClick={() => changeRate(() => onReset(code))}
                 >
@@ -860,6 +885,332 @@ function RateRow({ code, eventCurrency, rates, onSet, onReset, paymentCount }: R
   );
 }
 
+// ─── Exchange log ─────────────────────────────────────────────────────────────
+
+interface AddExchangeDialogProps {
+  /** Currencies the dialog opens with. */
+  defaults: { from: string; to: string };
+  pinned: string[];
+  paymentCount: number;
+  onAdd: (data: ExchangeInput) => Promise<void>;
+  onPreview: (data: ExchangeInput) => Promise<RatePreview[]>;
+}
+
+function AddExchangeDialog({
+  defaults,
+  pinned,
+  paymentCount,
+  onAdd,
+  onPreview,
+}: AddExchangeDialogProps) {
+  const [open, setOpen] = useState(false);
+  const [from, setFrom] = useState(defaults.from);
+  const [to, setTo] = useState(defaults.to);
+  const [gave, setGave] = useState('');
+  const [got, setGot] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const fromAmount = parseFloat(gave);
+  const toAmount = parseFloat(got);
+  const valid = fromAmount > 0 && toAmount > 0 && from !== to;
+
+  // What saving would do to the rates in use; null while it is not known.
+  const [preview, setPreview] = useState<RatePreview[] | null>(null);
+  useEffect(() => {
+    setPreview(null);
+    if (!open || !valid) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      onPreview({ from, fromAmount, to, toAmount })
+        .then((changes) => !stale && setPreview(changes))
+        .catch(() => {}); // saving will say what is wrong
+    }, 300);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [open, valid, from, to, fromAmount, toAmount]);
+
+  // Picking the currency of the other side swaps the two.
+  const pickFrom = (code: string) => {
+    if (code === to) setTo(from);
+    setFrom(code);
+  };
+  const pickTo = (code: string) => {
+    if (code === from) setFrom(to);
+    setTo(code);
+  };
+
+  const handleOpen = (next: boolean) => {
+    setOpen(next);
+    if (!next) return;
+    setFrom(defaults.from);
+    setTo(defaults.to);
+    setGave('');
+    setGot('');
+    setError(null);
+  };
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!valid) return;
+    setLoading(true);
+    setError(null);
+    try {
+      await onAdd({ from, fromAmount, to, toAmount });
+      setOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the exchange.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const side = (
+    id: string,
+    label: string,
+    currency: string,
+    setCurrency: (code: string) => void,
+    amount: string,
+    setAmount: (value: string) => void,
+  ) => (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{label}</Label>
+      <div className="flex gap-2">
+        <CurrencySelect
+          value={currency}
+          onChange={setCurrency}
+          disabled={loading}
+          pinned={pinned}
+          compact
+          className="w-24 shrink-0"
+          aria-label={`Currency ${label.toLowerCase()}`}
+        />
+        <Input
+          id={id}
+          type="number"
+          inputMode="decimal"
+          step="any"
+          min="0"
+          placeholder="0.00"
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          disabled={loading}
+        />
+      </div>
+    </div>
+  );
+
+  return (
+    <Dialog open={open} onOpenChange={handleOpen}>
+      <DialogTrigger asChild>
+        <Button size="sm" variant="outline" className="shrink-0">
+          <Plus className="h-4 w-4 mr-1.5" />
+          Add exchange
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Add exchange</DialogTitle>
+          <DialogDescription>
+            What you gave and what you got. The rate is worked out for you.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={submit} className="space-y-4">
+          {side('exchange-gave', 'You gave', from, pickFrom, gave, setGave)}
+          {side('exchange-got', 'You got', to, pickTo, got, setGot)}
+
+          {valid && (
+            <div className="text-sm text-muted-foreground space-y-1">
+              <p>
+                Rate of this exchange:{' '}
+                <span className="font-medium text-foreground tabular-nums">
+                  {exchangeRateText(from, fromAmount, to, toAmount)}
+                </span>
+              </p>
+              {preview &&
+                (preview.length === 0 ? (
+                  <p>The rates in use stay as they are.</p>
+                ) : (
+                  <p>
+                    After saving:{' '}
+                    {preview.map((change, i) => (
+                      <span key={`${change.from}-${change.to}`}>
+                        {i > 0 && ', '}
+                        <span className="font-medium text-foreground tabular-nums">
+                          {rateText(change.from, change.to, change.rate)}
+                        </span>
+                      </span>
+                    ))}
+                  </p>
+                ))}
+            </div>
+          )}
+          {paymentCount > 0 && (
+            <p className="text-xs text-muted-foreground">
+              This changes the rate, so the{' '}
+              {paymentCount === 1 ? 'recorded payment' : `${paymentCount} recorded payments`} will
+              be counted at the new one.
+            </p>
+          )}
+          {error && <p className="text-sm text-destructive">{error}</p>}
+
+          <Button type="submit" className="w-full" disabled={loading || !valid}>
+            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Add exchange'}
+          </Button>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+interface ExchangeLogProps {
+  exchanges: Exchange[];
+  rates: RatesMap;
+  eventCurrency: string;
+  usedCurrencies: string[];
+  paymentCount: number;
+  onAdd: (data: ExchangeInput) => Promise<void>;
+  onPreview: (data: ExchangeInput) => Promise<RatePreview[]>;
+  onRemove: (exchangeId: string) => Promise<void>;
+}
+
+function ExchangeLog({
+  exchanges,
+  rates,
+  eventCurrency,
+  usedCurrencies,
+  paymentCount,
+  onAdd,
+  onPreview,
+  onRemove,
+}: ExchangeLogProps) {
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<Exchange | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // A new exchange is most often like the last one.
+  const last = exchanges[exchanges.length - 1];
+  const other =
+    usedCurrencies.find((c) => c !== eventCurrency) ??
+    COMMON_CURRENCIES.find((c) => c !== eventCurrency)!;
+  const defaults = last ? { from: last.from, to: last.to } : { from: eventCurrency, to: other };
+  // A pair is not in use when a typed rate, or the other rates, already fix it.
+  const pairs = exchangePairs(exchanges).map((pair) => {
+    const stored = rateBetween(rates, pair.from, pair.to);
+    const inUse = stored == null || Math.abs(stored / (pair.got / pair.given) - 1) < 1e-9;
+    const typed = rates[pair.from]?.typed?.to === pair.to || rates[pair.to]?.typed?.to === pair.from;
+    return { ...pair, inUse, typed };
+  });
+  const noted = pairs.filter((pair) => pair.count > 1 || !pair.inUse);
+
+  const remove = async (id: string) => {
+    setRemoving(id);
+    setError(null);
+    try {
+      await onRemove(id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove the exchange.');
+    } finally {
+      setRemoving(null);
+    }
+  };
+
+  return (
+    <div className="space-y-2 border-t pt-3">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-medium">Exchanges</p>
+          <p className="text-xs text-muted-foreground">
+            Log the money you changed. The rate becomes the average of your exchanges.
+          </p>
+        </div>
+        <AddExchangeDialog
+          defaults={defaults}
+          pinned={usedCurrencies}
+          paymentCount={paymentCount}
+          onAdd={onAdd}
+          onPreview={onPreview}
+        />
+      </div>
+
+      {exchanges.length > 0 && (
+        <ul className="space-y-1.5">
+          {exchanges.map((x) => (
+            <li key={x.id} className="flex items-center gap-2 rounded-lg border px-3 py-2">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium tabular-nums truncate">
+                  {formatCurrency(x.fromAmount, x.from)}
+                  <ArrowRight className="inline h-3.5 w-3.5 mx-1.5 text-muted-foreground" />
+                  {formatCurrency(x.toAmount, x.to)}
+                </p>
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  {exchangeRateText(x.from, x.fromAmount, x.to, x.toAmount)}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
+                title="Remove this exchange"
+                disabled={removing != null}
+                onClick={() => (paymentCount > 0 ? setConfirming(x) : remove(x.id))}
+              >
+                {removing === x.id ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {noted.map((pair) => (
+        <p key={`${pair.from}-${pair.to}`} className="text-xs text-muted-foreground tabular-nums">
+          {pair.count > 1 ? `Average of ${pair.count}: ` : ''}
+          <span className={pair.inUse ? 'font-medium text-foreground' : 'line-through'}>
+            {exchangeRateText(pair.from, pair.given, pair.to, pair.got)}
+          </span>
+          {!pair.inUse &&
+            (pair.typed
+              ? ' · not in use: the rate typed by hand comes first'
+              : ' · not in use: your other rates already set this pair')}
+        </p>
+      ))}
+      {error && <p className="text-xs text-destructive">{error}</p>}
+
+      <AlertDialog open={confirming != null} onOpenChange={(open) => !open && setConfirming(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove this exchange?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The rate is worked out again without it.{' '}
+              {paymentCount === 1
+                ? '1 recorded payment will be counted'
+                : `${paymentCount} recorded payments will be counted`}{' '}
+              at the new rate. Debts that were settled can come back.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (confirming) remove(confirming.id);
+                setConfirming(null);
+              }}
+            >
+              Remove
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function EventPage() {
@@ -876,6 +1227,9 @@ export default function EventPage() {
     changeCurrency,
     setRate,
     resetRate,
+    addExchange,
+    previewExchange,
+    removeExchange,
     addParticipant,
     removeParticipant,
     addExpense,
@@ -1008,6 +1362,7 @@ export default function EventPage() {
       event.currency,
       ...event.expenses.map((e) => e.currency),
       ...payments.map((p) => p.currency),
+      ...(event.exchanges ?? []).flatMap((x) => [x.from, x.to]),
     ]),
   ];
   const otherCurrencies = usedCurrencies.filter((c) => c !== event.currency);
@@ -1288,8 +1643,8 @@ export default function EventPage() {
           {currencyError && <p className="text-sm text-destructive">{currencyError}</p>}
           {otherCurrencies.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              Every expense is in {event.currency}. Add one in another currency and its exchange
-              rate shows up here.
+              Everything is in {event.currency}. Add an expense or an exchange in another
+              currency and its rate shows up here.
             </p>
           ) : (
             <>
@@ -1321,6 +1676,18 @@ export default function EventPage() {
                 </a>
               </p>
             </>
+          )}
+          {event.exchanges && (
+            <ExchangeLog
+              exchanges={event.exchanges}
+              rates={event.rates}
+              eventCurrency={event.currency}
+              usedCurrencies={usedCurrencies}
+              paymentCount={payments.length}
+              onAdd={addExchange}
+              onPreview={previewExchange}
+              onRemove={removeExchange}
+            />
           )}
         </SectionCard>
         )}
