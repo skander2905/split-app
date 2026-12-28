@@ -7,6 +7,8 @@ import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { CurrencySelect } from '@/components/CurrencySelect';
+import { DEFAULT_CURRENCY } from '@/lib/currencies';
 
 const FEATURES = [
   {
@@ -29,6 +31,7 @@ const FEATURES = [
 export default function CreateEvent() {
   const navigate = useNavigate();
   const [name, setName] = useState('');
+  const [currency, setCurrency] = useState(DEFAULT_CURRENCY);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,7 +44,7 @@ export default function CreateEvent() {
     setError(null);
 
     try {
-      const event = await api.events.create(trimmed);
+      const event = await api.events.create(trimmed, currency);
       navigate(`/event/${event.slug}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong.');
@@ -90,6 +93,14 @@ export default function CreateEvent() {
                 disabled={loading}
                 autoFocus
               />
+            </div>
+
+            <div className="space-y-2">
+              <Label>Currency</Label>
+              <CurrencySelect value={currency} onChange={setCurrency} disabled={loading} />
+              <p className="text-xs text-muted-foreground">
+                You can change it later, and add expenses in any currency.
+              </p>
             </div>
 
             {error && (

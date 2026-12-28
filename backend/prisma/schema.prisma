@@ -11,6 +11,8 @@ model Event {
   id           String           @id @default(cuid())
   name         String
   slug         String           @unique
+  currency     String           @default("TND") // currency balances are shown and settled in
+  rates        Json             @default("{}")  // { CODE: { value, official } }, values share one pivot
   createdAt    DateTime         @default(now())
   participants Participant[]
   expenses     Expense[]
@@ -38,6 +40,7 @@ model Payment {
   toId      String
   to        Participant @relation("PaymentTo", fields: [toId], references: [id])
   amount    Float
+  currency  String      @default("TND")
   createdAt DateTime    @default(now())
 }
 
@@ -45,6 +48,7 @@ model Expense {
   id        String         @id @default(cuid())
   title     String
   amount    Float
+  currency  String         @default("TND") // currency it was paid in; never rewritten
   eventId   String
   event     Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
   paidById  String
@@ -72,6 +76,8 @@ enum HistoryAction {
   EDIT
   DELETE
   REMOVE_PARTICIPANT
+  CHANGE_CURRENCY
+  CHANGE_RATE
 }
 
 model ExpenseHistory {

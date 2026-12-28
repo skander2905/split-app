@@ -2,6 +2,8 @@ import { Request, Response, NextFunction } from 'express';
 import { eventService } from '../services/event.service';
 import { expenseService, toSnapshot } from '../services/expense.service';
 import { historyService } from '../services/history.service';
+import { ratesService } from '../services/rates.service';
+import { isCurrencyCode } from '../services/currency.convert';
 
 export const expenseController = {
   // ── Add ───────────────────────────────────────────────────────────────────
@@ -22,10 +24,17 @@ export const expenseController = {
       const event = await eventService.findBySlug(req.params.slug);
       if (!event) return res.status(404).json({ error: 'Event not found.' });
 
+      // Paid in the event currency unless the form says otherwise.
+      const currency = req.body.currency ?? event.currency;
+      if (!isCurrencyCode(currency) || !(await ratesService.isSupported(currency)))
+        return res.status(400).json({ error: 'Unknown currency.' });
+      await ratesService.ensure(event, [currency]);
+
       const expense = await expenseService.create(
         event.id,
         title.trim(),
         parseFloat(amount),
+        currency,
         paidById,
         participantIds,
       );
@@ -62,10 +71,16 @@ export const expenseController = {
       const before = await expenseService.findById(expenseId);
       if (!before) return res.status(404).json({ error: 'Expense not found.' });
 
+      const currency = req.body.currency ?? before.currency;
+      if (!isCurrencyCode(currency) || !(await ratesService.isSupported(currency)))
+        return res.status(400).json({ error: 'Unknown currency.' });
+      await ratesService.ensure(event, [currency]);
+
       const updated = await expenseService.update(
         expenseId,
         title.trim(),
         parseFloat(amount),
+        currency,
         paidById,
         participantIds,
       );

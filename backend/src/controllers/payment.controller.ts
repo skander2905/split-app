@@ -27,14 +27,23 @@ export const paymentController = {
       // Guard against overshoot: a settlement can't exceed the payer's current
       // debt to the recipient. Without this, a duplicate/stale "Settle" click
       // flips the balance and the next recompute suggests the transfer REVERSED.
-      const { balances } = await settlementService.calculate(event.id);
+      const { balances, missingRates } = await settlementService.calculate(event);
+      if (missingRates.length > 0) {
+        return res.status(409).json({ error: `Set the rate for ${missingRates.join(', ')} first.` });
+      }
       const cap = settlementCap(balances, fromId, toId);
       if (cap < 0.01) {
         return res.status(409).json({ error: 'That debt is already settled.' });
       }
       const recordAmount = Math.min(value, cap);
 
-      const payment = await paymentService.create(event.id, fromId, toId, recordAmount);
+      const payment = await paymentService.create(
+        event.id,
+        fromId,
+        toId,
+        recordAmount,
+        event.currency,
+      );
       res.status(201).json(payment);
     } catch (err) {
       next(err);

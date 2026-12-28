@@ -1,4 +1,21 @@
-import type { EventData, Expense, HistoryEntry, Participant, Payment, Settlement } from '@/types';
+import type {
+  EventCurrency,
+  EventData,
+  Expense,
+  HistoryEntry,
+  Participant,
+  Payment,
+  Settlement,
+} from '@/types';
+
+type EventSummary = EventCurrency & { id: string; name: string; slug: string };
+type ExpenseInput = {
+  title: string;
+  amount: number;
+  currency: string;
+  paidById: string;
+  participantIds: string[];
+};
 
 const BASE_URL = import.meta.env.VITE_API_URL ?? '/api';
 
@@ -21,18 +38,24 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   events: {
-    create: (name: string) =>
-      request<{ id: string; name: string; slug: string }>('/events', {
+    create: (name: string, currency: string) =>
+      request<EventSummary>('/events', {
         method: 'POST',
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, currency }),
       }),
 
     get: (slug: string) => request<EventData>(`/events/${slug}`),
 
     rename: (slug: string, name: string) =>
-      request<{ id: string; name: string; slug: string }>(`/events/${slug}`, {
+      request<EventSummary>(`/events/${slug}`, {
         method: 'PATCH',
         body: JSON.stringify({ name }),
+      }),
+
+    setCurrency: (slug: string, currency: string) =>
+      request<EventSummary>(`/events/${slug}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ currency }),
       }),
 
     getSettlements: (slug: string) =>
@@ -51,20 +74,13 @@ export const api = {
   },
 
   expenses: {
-    add: (
-      slug: string,
-      data: { title: string; amount: number; paidById: string; participantIds: string[] },
-    ) =>
+    add: (slug: string, data: ExpenseInput) =>
       request<Expense>(`/events/${slug}/expenses`, {
         method: 'POST',
         body: JSON.stringify(data),
       }),
 
-    update: (
-      slug: string,
-      expenseId: string,
-      data: { title: string; amount: number; paidById: string; participantIds: string[] },
-    ) =>
+    update: (slug: string, expenseId: string, data: ExpenseInput) =>
       request<Expense>(`/events/${slug}/expenses/${expenseId}`, {
         method: 'PATCH',
         body: JSON.stringify(data),
@@ -72,6 +88,19 @@ export const api = {
 
     remove: (slug: string, expenseId: string) =>
       request<void>(`/events/${slug}/expenses/${expenseId}`, { method: 'DELETE' }),
+  },
+
+  rates: {
+    /** "1 from = rate to"; one side must be the event currency. */
+    set: (slug: string, data: { from: string; to: string; rate: number }) =>
+      request<EventCurrency>(`/events/${slug}/rates`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      }),
+
+    /** Back to the official rate. */
+    reset: (slug: string, code: string) =>
+      request<EventCurrency>(`/events/${slug}/rates/${code}`, { method: 'DELETE' }),
   },
 
   payments: {
