@@ -3,17 +3,28 @@ import { eventService } from '../services/event.service';
 import { ratesService } from '../services/rates.service';
 import { historyService } from '../services/history.service';
 import {
+  fillCurrency,
   isCurrencyCode,
   quoteFor,
   rateBetween,
   resetPair,
   setPairRate,
   setQuote,
+  type RatesMap,
 } from '../services/currency.convert';
 
 const sameRate = (a: number | null, b: number) => a != null && Math.abs(a / b - 1) < 1e-9;
 // Keeps a typo from turning every balance into 0 or Infinity.
 const inRange = (n: number) => Number.isFinite(n) && n >= 1e-9 && n <= 1e9;
+
+type Saved = { currency: string; rates: RatesMap };
+type SetResult = { error: string } | (Saved & { previous: number | null; changed: boolean });
+type ResetResult =
+  | { error: string }
+  | { unavailable: true }
+  | (Saved & {
+      log: { from: string; to: string; rate: number; amount: number; previous: number | null } | null;
+    });
 
 export const rateController = {
   /**
@@ -33,32 +44,34 @@ export const rateController = {
       }
       const event = await eventService.findBySlug(req.params.slug);
       if (!event) return res.status(404).json({ error: 'Event not found.' });
-      if (from !== event.currency && to !== event.currency) {
-        return res.status(400).json({ error: `One side must be ${event.currency}.` });
-      }
-      const other = from === event.currency ? to : from;
-      if (!(await ratesService.isSupported(other))) {
-        return res.status(400).json({ error: 'Unknown currency.' });
-      }
 
-      const before = await ratesService.ensure(event, [other]);
-      const previous = rateBetween(before, from, to);
-      const changed = !sameRate(previous, rate);
-      const rates = setQuote(
-        changed ? setPairRate(before, from, to, rate, event.currency) : before,
-        other,
-        { from, amount },
-      );
-      await ratesService.save(event.id, rates);
-      if (changed) {
+      const ratio = await ratesService.official();
+      const saved = await ratesService.update<SetResult>(event.id, (current) => {
+        if (from !== current.currency && to !== current.currency) {
+          return { result: { error: `One side must be ${current.currency}.` } };
+        }
+        const other = from === current.currency ? to : from;
+        const before = fillCurrency(current.rates, other, current.currency, ratio);
+        const previous = rateBetween(before, from, to);
+        const changed = !sameRate(previous, rate);
+        const rates = setQuote(
+          changed ? setPairRate(before, from, to, rate, current.currency) : before,
+          other,
+          { from, amount },
+        );
+        return { rates, result: { currency: current.currency, rates, previous, changed } };
+      });
+      if ('error' in saved) return res.status(400).json({ error: saved.error });
+
+      if (saved.changed) {
         await historyService.recordSettingChange(
           event.id,
           'CHANGE_RATE',
           { from, to, rate, amount },
-          { from, to, rate: previous },
+          { from, to, rate: saved.previous },
         );
       }
-      res.json({ currency: event.currency, rates });
+      res.json({ currency: saved.currency, rates: saved.rates });
     } catch (err) {
       next(err);
     }
@@ -70,41 +83,58 @@ export const rateController = {
       const { code } = req.params;
       const event = await eventService.findBySlug(req.params.slug);
       if (!event) return res.status(404).json({ error: 'Event not found.' });
-      if (
-        !isCurrencyCode(code) ||
-        code === event.currency ||
-        !(await ratesService.isSupported(code))
-      ) {
+      if (!isCurrencyCode(code) && !(code in event.rates)) {
         return res.status(400).json({ error: 'Unknown currency.' });
       }
 
-      const before = await ratesService.ensure(event, [code]);
-      const rates = resetPair(before, code, event.currency);
-      if (!rates) {
+      const ratio = await ratesService.official();
+      const saved = await ratesService.update<ResetResult>(event.id, (current) => {
+        if (code === current.currency) return { result: { error: 'Unknown currency.' } };
+        const before = fillCurrency(
+          fillCurrency(current.rates, current.currency, current.currency, ratio),
+          code,
+          current.currency,
+          ratio,
+        );
+        const rates = resetPair(before, code, current.currency);
+        if (!rates) return { result: { unavailable: true } };
+
+        // Log it the way it is quoted, else the stronger currency on the left.
+        const quote = quoteFor(rates, code, current.currency);
+        const codeFirst = quote
+          ? quote.from === code
+          : rateBetween(rates, code, current.currency)! >= 1;
+        const [from, to] = codeFirst ? [code, current.currency] : [current.currency, code];
+        const rate = rateBetween(rates, from, to)!;
+        const previous = rateBetween(before, from, to);
+        return {
+          rates,
+          result: {
+            currency: current.currency,
+            rates,
+            log: sameRate(previous, rate)
+              ? null
+              : { from, to, rate, amount: quote?.amount ?? 1, previous },
+          },
+        };
+      });
+      if ('error' in saved) return res.status(400).json({ error: saved.error });
+      if ('unavailable' in saved) {
         return res.status(503).json({
           error: `Could not get the official rate for ${code}. Type it in instead.`,
         });
       }
 
-      // Log it the way it is quoted, else the stronger currency on the left.
-      const quote = quoteFor(rates, code, event.currency);
-      const codeFirst = quote
-        ? quote.from === code
-        : rateBetween(rates, code, event.currency)! >= 1;
-      const [from, to] = codeFirst ? [code, event.currency] : [event.currency, code];
-      const amount = quote?.amount ?? 1;
-      const rate = rateBetween(rates, from, to)!;
-      const previous = rateBetween(before, from, to);
-      if (!sameRate(previous, rate)) {
-        await ratesService.save(event.id, rates);
+      if (saved.log) {
+        const { previous, ...change } = saved.log;
         await historyService.recordSettingChange(
           event.id,
           'CHANGE_RATE',
-          { from, to, rate, amount, official: true },
-          { from, to, rate: previous },
+          { ...change, official: true },
+          { from: change.from, to: change.to, rate: previous },
         );
       }
-      res.json({ currency: event.currency, rates });
+      res.json({ currency: saved.currency, rates: saved.rates });
     } catch (err) {
       next(err);
     }

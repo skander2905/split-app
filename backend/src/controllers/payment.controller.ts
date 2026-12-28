@@ -18,6 +18,15 @@ export const paymentController = {
       const event = await eventService.findBySlug(req.params.slug);
       if (!event) return res.status(404).json({ error: 'Event not found.' });
 
+      // The amount was read off a screen in this currency: if the event has
+      // been switched since, it would be recorded as the wrong money.
+      const { currency } = req.body;
+      if (currency != null && currency !== event.currency) {
+        return res.status(409).json({
+          error: `The event now settles in ${event.currency}. Check the new amount and try again.`,
+        });
+      }
+
       const valid = event.participants.some((p) => p.id === fromId)
         && event.participants.some((p) => p.id === toId);
       if (!valid) {

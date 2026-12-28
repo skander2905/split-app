@@ -27,23 +27,25 @@ type Payment = Parameters<typeof settleInCurrency>[4][number];
 // Official-ish rates against TND, then bent by a random "street" factor.
 const OFFICIAL = { DZD: 1 / 45, EUR: 3.34, USD: 3.1, JPY: 0.02, KWD: 10.1 };
 
-function randomTrip(seed: number) {
+// `wide`: big groups, every currency at once, street rates far from official.
+function randomTrip(seed: number, wide = false) {
   const rand = rng(seed);
   const pick = <T,>(xs: T[]) => xs[Math.floor(rand() * xs.length)];
 
   const others = (Object.keys(OFFICIAL) as (keyof typeof OFFICIAL)[])
-    .filter(() => rand() < 0.5)
-    .slice(0, 3);
+    .filter(() => rand() < (wide ? 0.7 : 0.5))
+    .slice(0, wide ? 5 : 3);
   const currencies = ['TND', ...others];
   let rates: RatesMap = normalizeRates({}, 'TND');
   for (const c of others) {
     rates = addCurrency(rates, c, 'TND', OFFICIAL[c]);
     if (rand() < 0.6) {
-      rates = setPairRate(rates, c, 'TND', OFFICIAL[c] * (0.5 + rand()), 'TND');
+      const street = wide ? 0.2 + rand() * 4.8 : 0.5 + rand();
+      rates = setPairRate(rates, c, 'TND', OFFICIAL[c] * street, 'TND');
     }
   }
 
-  const n = 2 + Math.floor(rand() * 6);
+  const n = 2 + Math.floor(rand() * (wide ? 12 : 6));
   const participants: ParticipantInput[] = Array.from({ length: n }, (_, i) => ({
     id: `p${i}`,
     name: `P${i}`,
@@ -169,6 +171,50 @@ describe('multi-currency settlement (randomized)', () => {
       for (const view of currencies) {
         const { transactions } = settleInCurrency(view, rates, participants, expenses, payments);
         expect(transactions, `seed ${seed} viewed in ${view}`).toEqual([]);
+      }
+    }
+  });
+
+  const WIDE_SEEDS = Array.from({ length: 1500 }, (_, i) => i + 1);
+  const usedBy = (expenses: Expense[], payments: Payment[]) => [
+    ...new Set([...expenses, ...payments].map((x) => x.currency)),
+  ];
+
+  it('is settled in every currency of the event or in none, at any point', () => {
+    for (const seed of WIDE_SEEDS) {
+      const { pick, currencies, rates, participants, expenses } = randomTrip(seed, true);
+      const payments: Payment[] = [];
+      let clicks = 0;
+      do {
+        const open = usedBy(expenses, payments).map((view) => {
+          const { balances, transactions } = settleInCurrency(
+            view, rates, participants, expenses, payments,
+          );
+          const sum = balances.reduce((total, b) => total + b.amount, 0);
+          expect(Math.abs(sum), `seed ${seed} in ${view}`).toBeLessThan(0.005);
+          return transactions.length > 0;
+        });
+        expect(new Set(open).size, `seed ${seed} after ${clicks} payments`).toBe(1);
+        expect(++clicks, `seed ${seed} did not converge`).toBeLessThan(200);
+      } while (settleOnce(pick(currencies), rates, participants, expenses, payments));
+    }
+  });
+
+  it('settles big groups with far-off street rates, in any one currency', () => {
+    for (const seed of WIDE_SEEDS) {
+      const { currencies, rates, participants, expenses } = randomTrip(seed, true);
+      for (const c of currencies) {
+        const payments: Payment[] = [];
+        let clicks = 0;
+        while (settleOnce(c, rates, participants, expenses, payments)) {
+          expect(++clicks, `seed ${seed} in ${c} did not converge`).toBeLessThan(200);
+        }
+        // One click per suggestion: nobody is asked to pay twice.
+        expect(clicks, `seed ${seed} in ${c}`).toBeLessThanOrEqual(participants.length - 1);
+        for (const view of usedBy(expenses, payments)) {
+          const { transactions } = settleInCurrency(view, rates, participants, expenses, payments);
+          expect(transactions, `seed ${seed}: paid in ${c}, viewed in ${view}`).toEqual([]);
+        }
       }
     }
   });

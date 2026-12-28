@@ -31,8 +31,16 @@ export interface RateQuote {
 }
 export type RatesMap = Record<string, RateEntry>;
 
+// The codes the app offers (same list as the frontend picker). Fixed, so that
+// checking a code never depends on the rate source being reachable.
+const CURRENCIES = new Set(
+  'AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW ZWG'.split(
+    ' ',
+  ),
+);
+
 export function isCurrencyCode(code: unknown): code is string {
-  return typeof code === 'string' && /^[A-Z]{3}$/.test(code);
+  return typeof code === 'string' && CURRENCIES.has(code);
 }
 
 /** Events created before multi-currency have no rates: their currency is the pivot. */
@@ -58,26 +66,45 @@ export function officialBetween(rates: RatesMap, from: string, to: string): numb
   return a != null && b != null ? a / b : null;
 }
 
+/** Units of `to` per 1 `from` at today's official rate, null when unknown. */
+export type OfficialRatio = (from: string, to: string) => number | null;
+
 /**
  * Adds `code` at the official rate, or fills what is still unknown about it.
- * `ratio` = units of `anchor` per 1 `code` today, null when it could not be
- * fetched. A rate the user typed is never overwritten.
+ * A rate the user typed is never overwritten.
  */
+export function fillCurrency(
+  rates: RatesMap,
+  code: string,
+  eventCurrency: string,
+  ratio: OfficialRatio,
+): RatesMap {
+  const current: RateEntry = rates[code] ?? { value: null, official: null };
+  let { value, official } = current;
+
+  if (official == null) {
+    // Any currency with a known official value can anchor this one.
+    const known = (c: string) => c !== code && rates[c]?.official != null;
+    const anchor = known(eventCurrency) ? eventCurrency : Object.keys(rates).find(known);
+    const r = anchor ? ratio(code, anchor) : null;
+    if (r != null) official = rates[anchor!].official! * r;
+  }
+  if (value == null && code !== eventCurrency) {
+    const base = rates[eventCurrency]?.value;
+    const r = ratio(code, eventCurrency);
+    if (base != null && r != null) value = base * r;
+  }
+  return { ...rates, [code]: { ...current, value, official } };
+}
+
+/** `fillCurrency` with one known ratio: units of `anchor` per 1 `code`. */
 export function addCurrency(
   rates: RatesMap,
   code: string,
   anchor: string,
   ratio: number | null,
 ): RatesMap {
-  const current: RateEntry = rates[code] ?? { value: null, official: null };
-  if (code === anchor || ratio == null) return { ...rates, [code]: current };
-
-  const anchorEntry = rates[anchor];
-  const official =
-    current.official ?? (anchorEntry?.official != null ? anchorEntry.official * ratio : null);
-  const value =
-    current.value ?? (anchorEntry?.value != null ? anchorEntry.value * ratio : null);
-  return { ...rates, [code]: { ...current, value, official } };
+  return fillCurrency(rates, code, anchor, (_from, to) => (to === anchor ? ratio : null));
 }
 
 /**
@@ -131,36 +158,74 @@ export function resetPair(rates: RatesMap, code: string, eventCurrency: string):
   return { ...rates, [code]: { ...rates[code], value: base * official } };
 }
 
-/** Converted balances can be a cent off zero; the biggest balance absorbs it. */
-export function zeroSum(balances: Balance[]): Balance[] {
-  const residue = parseFloat(balances.reduce((sum, b) => sum + b.amount, 0).toFixed(2));
-  if (residue === 0 || balances.length === 0) return balances;
-  const biggest = balances.reduce((m, b) => (Math.abs(b.amount) > Math.abs(m.amount) ? b : m));
-  return balances.map((b) =>
-    b === biggest ? { ...b, amount: parseFloat((b.amount - residue).toFixed(2)) } : b,
-  );
+/**
+ * Rounds to cents without changing the total: a stray cent goes to whoever
+ * was rounded the furthest, so nobody is more than a cent off.
+ */
+export function roundZeroSum(amounts: number[]): number[] {
+  const cents = amounts.map((a) => Math.round(a * 100));
+  const total = Math.round(amounts.reduce((sum, a) => sum + a, 0) * 100);
+  let stray = cents.reduce((sum, c) => sum + c, 0) - total;
+  const step = Math.sign(stray);
+  while (stray !== 0) {
+    let pick = -1;
+    let best = -Infinity;
+    cents.forEach((c, i) => {
+      if (c === 0) return; // nobody starts owing a cent out of rounding
+      // Prefer not to round an amount away entirely.
+      const score = (c - amounts[i] * 100) * step - (c === step ? 10 : 0);
+      if (score > best) [best, pick] = [score, i];
+    });
+    if (pick < 0) break;
+    cents[pick] -= step;
+    stray -= step;
+  }
+  return cents.map((c) => c / 100);
 }
 
 /**
- * A payment is recorded to the cent in its own currency, so up to half a cent
- * of it is rounding. Seen in a weaker currency that half cent becomes a visible
- * amount (0.005 TND ≈ 0.35 DZD): a debt no bigger than that is already settled.
+ * Exact balances in the pivot, with what counts as settled already at zero.
+ * Decided here, before converting, so every currency shows the same answer.
+ *
+ * A payment is recorded to the cent in its own currency, so half a cent of it
+ * is rounding; `cent` is half a cent of the strongest currency in play, below
+ * which a debt cannot be shown at all. A debt within those is settled.
  */
-function dropDust(
-  balances: Balance[],
+function settledBalances(
+  participants: ParticipantInput[],
+  expenses: (ExpenseInput & { currency: string })[],
   payments: (PaymentInput & { currency: string })[],
-  factor: (currency: string) => number,
-): Balance[] {
-  const slack: Record<string, number> = {};
-  for (const p of payments) {
-    const half = 0.005 * factor(p.currency);
-    slack[p.fromId] = (slack[p.fromId] ?? 0) + half;
-    slack[p.toId] = (slack[p.toId] ?? 0) + half;
+  worth: (currency: string) => number,
+  cent: number,
+): number[] {
+  const index = new Map(participants.map((p, i) => [p.id, i]));
+  const exact = participants.map(() => 0);
+  const slack = participants.map(() => cent);
+  const add = (id: string, amount: number) => {
+    const i = index.get(id);
+    if (i !== undefined) exact[i] += amount;
+  };
+
+  for (const e of expenses) {
+    add(e.paidById, e.amount * worth(e.currency));
+    for (const s of e.splits) add(s.participantId, -s.amount * worth(e.currency));
   }
-  return balances.map((b) => {
-    const allowed = slack[b.participantId];
-    return allowed && Math.abs(b.amount) <= allowed + 0.005 ? { ...b, amount: 0 } : b;
-  });
+  for (const p of payments) {
+    add(p.fromId, p.amount * worth(p.currency));
+    add(p.toId, -p.amount * worth(p.currency));
+    for (const id of [p.fromId, p.toId]) {
+      const i = index.get(id);
+      if (i !== undefined) slack[i] += 0.005 * worth(p.currency);
+    }
+  }
+
+  const total = exact.reduce((sum, b) => sum + b, 0);
+  const open = exact.map((b, i) => (Math.abs(b) <= slack[i] * (1 + 1e-9) ? 0 : b));
+  // What was dropped has to go somewhere: the biggest balance absorbs it.
+  const dropped = open.reduce((sum, b) => sum + b, 0) - total;
+  const biggest = open.reduce((m, b, i) => (Math.abs(b) > Math.abs(open[m]) ? i : m), 0);
+  if (open[biggest] !== 0) open[biggest] -= dropped;
+  return open;
 }
 
 export interface SettlementResult {
@@ -188,18 +253,21 @@ export function settleInCurrency(
     return { currency, missingRates, balances: [], transactions: [] };
   }
 
-  const factor = (c: string) => rateBetween(rates, c, currency)!;
-  const raw = computeBalances(
-    participants,
-    expenses.map((e) => ({
-      paidById: e.paidById,
-      amount: e.amount * factor(e.currency),
-      splits: e.splits.map((s) => ({ ...s, amount: s.amount * factor(e.currency) })),
-    })),
-    payments.map((p) => ({ ...p, amount: p.amount * factor(p.currency) })),
-  );
-  const mixed = [...used].some((c) => c !== currency);
-  const balances = mixed ? zeroSum(dropDust(raw, payments, factor)) : raw;
+  // One currency throughout: nothing to convert, plain cents as before.
+  if (![...used].some((c) => c !== currency)) {
+    const balances = computeBalances(participants, expenses, payments);
+    return { currency, missingRates, balances, transactions: calculateSettlements(balances) };
+  }
+
+  const worth = (c: string) => rates[c]!.value!;
+  const cent = 0.005 * Math.max(...[...used, currency].map(worth));
+  const open = settledBalances(participants, expenses, payments, worth, cent);
+  const amounts = roundZeroSum(open.map((b) => b / worth(currency)));
+  const balances = participants.map((p, i) => ({
+    participantId: p.id,
+    name: p.name,
+    amount: amounts[i],
+  }));
 
   return { currency, missingRates, balances, transactions: calculateSettlements(balances) };
 }

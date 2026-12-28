@@ -27,7 +27,12 @@ interface UseEventReturn {
   addExpense: (data: ExpenseInput) => Promise<Expense>;
   editExpense: (expenseId: string, data: ExpenseInput) => Promise<Expense>;
   deleteExpense: (expenseId: string) => Promise<void>;
-  settlePayment: (data: { fromId: string; toId: string; amount: number }) => Promise<void>;
+  settlePayment: (data: {
+    fromId: string;
+    toId: string;
+    amount: number;
+    currency: string;
+  }) => Promise<void>;
   unsettlePayment: (paymentId: string) => Promise<void>;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
@@ -170,8 +175,15 @@ export function useEvent(slug: string): UseEventReturn {
     fromId: string;
     toId: string;
     amount: number;
+    currency: string;
   }): Promise<void> => {
-    await api.payments.create(slug, data);
+    try {
+      await api.payments.create(slug, data);
+    } catch (err) {
+      // Refused: the screen was out of date. Show what is true now.
+      await fetchAll();
+      throw err;
+    }
     await refreshDerived();
   };
 

@@ -21,10 +21,6 @@ export const eventService = {
     return prisma.event.update({ where: { slug }, data: { name } });
   },
 
-  async setCurrency(slug: string, currency: string, rates: RatesMap) {
-    return prisma.event.update({ where: { slug }, data: { currency, rates: toJson(rates) } });
-  },
-
   /**
    * Fetches a full event with all nested relations needed by the frontend:
    * participants, expenses (with payer + per-participant splits).

@@ -32,6 +32,7 @@ function normalizeEvent(event: EventData): EventData {
   const currency = event.currency ?? DEFAULT_CURRENCY;
   return {
     ...event,
+    singleCurrency: event.currency == null,
     currency,
     rates: event.rates ?? { [currency]: { value: 1, official: 1 } },
     expenses: event.expenses.map((e) => withCurrency(e, currency)),
@@ -106,13 +107,13 @@ export const api = {
       request<Expense>(`/events/${slug}/expenses`, {
         method: 'POST',
         body: JSON.stringify(data),
-      }).then((e) => withCurrency(e, data.currency)),
+      }).then((e) => withCurrency(e, DEFAULT_CURRENCY)),
 
     update: (slug: string, expenseId: string, data: ExpenseInput) =>
       request<Expense>(`/events/${slug}/expenses/${expenseId}`, {
         method: 'PATCH',
         body: JSON.stringify(data),
-      }).then((e) => withCurrency(e, data.currency)),
+      }).then((e) => withCurrency(e, DEFAULT_CURRENCY)),
 
     remove: (slug: string, expenseId: string) =>
       request<void>(`/events/${slug}/expenses/${expenseId}`, { method: 'DELETE' }),
@@ -132,7 +133,11 @@ export const api = {
   },
 
   payments: {
-    create: (slug: string, data: { fromId: string; toId: string; amount: number }) =>
+    /** `currency` is the one the amount was shown in; refused if the event has moved on. */
+    create: (
+      slug: string,
+      data: { fromId: string; toId: string; amount: number; currency: string },
+    ) =>
       request<Payment>(`/events/${slug}/payments`, {
         method: 'POST',
         body: JSON.stringify(data),

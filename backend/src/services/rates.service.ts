@@ -1,6 +1,11 @@
 import prisma from '../lib/prisma';
 import { Prisma } from '@prisma/client';
-import { addCurrency, type RatesMap } from './currency.convert';
+import {
+  fillCurrency,
+  normalizeRates,
+  type OfficialRatio,
+  type RatesMap,
+} from './currency.convert';
 
 // Read lazily: .env is loaded after this module is imported.
 const source = () => process.env.RATES_URL ?? 'https://open.er-api.com/v6/latest/USD';
@@ -35,40 +40,67 @@ interface EventRates {
   rates: RatesMap;
 }
 
+type Current = Pick<EventRates, 'currency' | 'rates'>;
+/** What to save (nothing when both are left out) and what to hand back. */
+interface Change<T> {
+  rates?: RatesMap;
+  currency?: string;
+  result: T;
+}
+
+const same = (a: RatesMap, b: RatesMap) => JSON.stringify(a) === JSON.stringify(b);
+
 export const ratesService = {
-  /** False only when the rate source is reachable and does not know the code. */
-  async isSupported(code: string): Promise<boolean> {
+  /** Today's official rates as a lookup; every pair is null when the source is down. */
+  async official(): Promise<OfficialRatio> {
     const usd = await officialTable();
-    return !usd || code in usd;
+    return (from, to) => (usd && usd[from] && usd[to] ? usd[to] / usd[from] : null);
   },
 
-  /** Units of `to` per 1 `from` at the official rate, or null when unknown. */
-  async officialRatio(from: string, to: string): Promise<number | null> {
-    const usd = await officialTable();
-    if (!usd || !usd[from] || !usd[to]) return null;
-    return usd[to] / usd[from];
-  },
-
-  async save(eventId: string, rates: RatesMap) {
-    await prisma.event.update({
-      where: { id: eventId },
-      data: { rates: rates as unknown as Prisma.InputJsonValue },
+  /**
+   * Reads, changes and saves the event's rates under a row lock: two requests
+   * at the same moment would otherwise overwrite each other's rates.
+   * `change` must not wait on anything, the lock is held while it runs.
+   */
+  async update<T>(eventId: string, change: (current: Current) => Change<T>): Promise<T> {
+    return prisma.$transaction(async (tx) => {
+      const [row] = await tx.$queryRaw<{ currency: string; rates: unknown }[]>`
+        SELECT "currency", "rates" FROM "Event" WHERE "id" = ${eventId} FOR UPDATE`;
+      if (!row) throw new Error('Event not found.');
+      const { rates, currency, result } = change({
+        currency: row.currency,
+        rates: normalizeRates(row.rates, row.currency),
+      });
+      if (rates || currency) {
+        await tx.event.update({
+          where: { id: eventId },
+          data: {
+            ...(currency && { currency }),
+            ...(rates && { rates: rates as unknown as Prisma.InputJsonValue }),
+          },
+        });
+      }
+      return result;
     });
   },
 
   /**
    * Makes sure the event has a rate entry for each code, at the official rate
-   * when it can be fetched. Saves only when something changed.
+   * when it can be fetched. Touches the database only when something is new.
    */
   async ensure(event: EventRates, codes: string[]): Promise<RatesMap> {
-    let rates = event.rates;
-    for (const code of codes) {
-      const entry = rates[code];
-      if (entry && entry.value != null && entry.official != null) continue;
-      const ratio = await this.officialRatio(code, event.currency);
-      rates = addCurrency(rates, code, event.currency, ratio);
-    }
-    if (JSON.stringify(rates) !== JSON.stringify(event.rates)) await this.save(event.id, rates);
-    return rates;
+    const complete = (code: string) =>
+      event.rates[code]?.value != null && event.rates[code]?.official != null;
+    if (codes.every(complete)) return event.rates;
+
+    const ratio = await this.official();
+    const fill = (current: Current) =>
+      codes.reduce((rates, c) => fillCurrency(rates, c, current.currency, ratio), current.rates);
+    if (same(fill(event), event.rates)) return event.rates;
+
+    return this.update(event.id, (current) => {
+      const rates = fill(current);
+      return same(rates, current.rates) ? { result: rates } : { rates, result: rates };
+    });
   },
 };

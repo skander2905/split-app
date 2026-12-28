@@ -26,7 +26,7 @@ export const expenseController = {
 
       // Paid in the event currency unless the form says otherwise.
       const currency = req.body.currency ?? event.currency;
-      if (!isCurrencyCode(currency) || !(await ratesService.isSupported(currency)))
+      if (!isCurrencyCode(currency) && !(currency in event.rates))
         return res.status(400).json({ error: 'Unknown currency.' });
       await ratesService.ensure(event, [currency]);
 
@@ -72,7 +72,8 @@ export const expenseController = {
       if (!before) return res.status(404).json({ error: 'Expense not found.' });
 
       const currency = req.body.currency ?? before.currency;
-      if (!isCurrencyCode(currency) || !(await ratesService.isSupported(currency)))
+      // An expense may always keep the currency it already has.
+      if (!isCurrencyCode(currency) && currency !== before.currency)
         return res.status(400).json({ error: 'Unknown currency.' });
       await ratesService.ensure(event, [currency]);
 

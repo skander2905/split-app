@@ -106,6 +106,8 @@ interface CurrencyProps {
   currency: string;
   /** Currencies the event already uses, listed first in the picker. */
   usedCurrencies: string[];
+  /** The server can only save the event currency. */
+  currencyLocked?: boolean;
 }
 
 interface ExpenseFormProps extends CurrencyProps {
@@ -122,6 +124,7 @@ function ExpenseForm({
   initial,
   currency: defaultCurrency,
   usedCurrencies,
+  currencyLocked,
   loading,
   error,
   onSubmit,
@@ -197,7 +200,7 @@ function ExpenseForm({
           <CurrencySelect
             value={currency}
             onChange={setCurrency}
-            disabled={loading}
+            disabled={loading || currencyLocked}
             pinned={usedCurrencies}
             compact
             className="w-24 shrink-0"
@@ -306,6 +309,7 @@ function AddExpenseDialog({
   participants,
   currency,
   usedCurrencies,
+  currencyLocked,
   onAdd,
 }: AddExpenseDialogProps) {
   const [open, setOpen] = useState(false);
@@ -357,6 +361,7 @@ function AddExpenseDialog({
           participants={participants}
           currency={currency}
           usedCurrencies={usedCurrencies}
+          currencyLocked={currencyLocked}
           loading={loading}
           error={error}
           onSubmit={handleSubmit}
@@ -380,6 +385,7 @@ function EditExpenseDialog({
   participants,
   currency,
   usedCurrencies,
+  currencyLocked,
   onEdit,
 }: EditExpenseDialogProps) {
   const [open, setOpen] = useState(false);
@@ -436,6 +442,7 @@ function EditExpenseDialog({
           participants={participants}
           currency={currency}
           usedCurrencies={usedCurrencies}
+          currencyLocked={currencyLocked}
           initial={initial}
           loading={loading}
           error={error}
@@ -685,9 +692,11 @@ interface RateRowProps {
   rates: RatesMap;
   onSet: (from: string, to: string, rate: number, amount: number) => Promise<void>;
   onReset: (code: string) => Promise<void>;
+  /** Recorded payments: a new rate changes what each of them is worth. */
+  paymentCount: number;
 }
 
-function RateRow({ code, eventCurrency, rates, onSet, onReset }: RateRowProps) {
+function RateRow({ code, eventCurrency, rates, onSet, onReset, paymentCount }: RateRowProps) {
   const known = rateBetween(rates, code, eventCurrency);
   const quote = quoteFor(rates, code, eventCurrency);
   // Shown the way it was last typed, else the stronger currency on the left.
@@ -702,6 +711,7 @@ function RateRow({ code, eventCurrency, rates, onSet, onReset }: RateRowProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<(() => Promise<void>) | null>(null);
 
   const amount = parseFloat(amountDraft ?? savedAmount);
   const shown = current != null && amount > 0 ? formatRate(current * amount) : '';
@@ -731,6 +741,10 @@ function RateRow({ code, eventCurrency, rates, onSet, onReset }: RateRowProps) {
     }
   };
 
+  /** A rate change that touches recorded payments is confirmed first. */
+  const changeRate = (action: () => Promise<void>) =>
+    paymentCount > 0 && !missing ? setPending(() => action) : run(action);
+
   const save = (e: React.FormEvent) => {
     e.preventDefault();
     if (!dirty) return;
@@ -738,7 +752,8 @@ function RateRow({ code, eventCurrency, rates, onSet, onReset }: RateRowProps) {
     // Untouched right side: keep the exact rate, not its rounded display.
     const rate = draft != null ? parseFloat(draft) / amount : current;
     if (rate == null || !(rate > 0)) return setError('Enter a rate above 0.');
-    run(() => onSet(from, to, rate, amount));
+    // Only the amount on the left changed: same rate, nothing to confirm.
+    (draft != null ? changeRate : run)(() => onSet(from, to, rate, amount));
   };
 
   return (
@@ -802,7 +817,7 @@ function RateRow({ code, eventCurrency, rates, onSet, onReset }: RateRowProps) {
                   className="h-7 w-7 text-muted-foreground"
                   title="Use the official rate"
                   disabled={busy}
-                  onClick={() => run(() => onReset(code))}
+                  onClick={() => changeRate(() => onReset(code))}
                 >
                   {busy ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -816,6 +831,31 @@ function RateRow({ code, eventCurrency, rates, onSet, onReset }: RateRowProps) {
         </div>
       </form>
       {error && <p className="text-xs text-destructive mt-1.5">{error}</p>}
+
+      <AlertDialog open={pending != null} onOpenChange={(open) => !open && setPending(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Change the {code} rate?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {paymentCount === 1
+                ? '1 recorded payment will be counted'
+                : `${paymentCount} recorded payments will be counted`}{' '}
+              at the new rate. Debts that were settled can come back.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (pending) run(pending);
+                setPending(null);
+              }}
+            >
+              Change rate
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </li>
   );
 }
@@ -1066,6 +1106,7 @@ export default function EventPage() {
               participants={event.participants}
               currency={event.currency}
               usedCurrencies={usedCurrencies}
+              currencyLocked={event.singleCurrency}
               onAdd={addExpense}
             />
           </div>
@@ -1185,6 +1226,7 @@ export default function EventPage() {
                             participants={event.participants}
                             currency={event.currency}
                             usedCurrencies={usedCurrencies}
+                            currencyLocked={event.singleCurrency}
                             onEdit={editExpense}
                           />
                           {/* Delete */}
@@ -1220,6 +1262,7 @@ export default function EventPage() {
         </div>
 
         {/* Currency & exchange rates */}
+        {!event.singleCurrency && (
         <SectionCard
           icon={Coins}
           title="Currency"
@@ -1259,6 +1302,7 @@ export default function EventPage() {
                     rates={event.rates}
                     onSet={setRate}
                     onReset={resetRate}
+                    paymentCount={payments.length}
                   />
                 ))}
               </ul>
@@ -1266,11 +1310,20 @@ export default function EventPage() {
                 Rates start at the official rate. Type the rate you really exchanged at to
                 replace it, with any amount on the left (10, 100…).
                 {payments.length > 0 &&
-                  ' Changing a rate also re-values the payments already recorded.'}
+                  ' Changing a rate also re-values the payments already recorded.'}{' '}
+                <a
+                  href="https://www.exchangerate-api.com"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline underline-offset-2"
+                >
+                  Rates By Exchange Rate API
+                </a>
               </p>
             </>
           )}
         </SectionCard>
+        )}
 
         {/* Settlements */}
         <SectionCard
@@ -1336,7 +1389,10 @@ export default function EventPage() {
                               fromId: tx.fromId,
                               toId: tx.toId,
                               amount: tx.amount,
+                              currency: settleCurrency,
                             });
+                          } catch {
+                            // Refused as out of date: the list now shows the current amounts.
                           } finally {
                             setSettlingIdx(null);
                           }

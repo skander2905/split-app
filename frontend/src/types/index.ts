@@ -46,6 +46,8 @@ export interface EventCurrency {
 }
 
 export interface EventData extends EventCurrency {
+  /** The server predates multi-currency: everything is saved as TND. */
+  singleCurrency?: boolean;
   id: string;
   name: string;
   slug: string;

@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   addCurrency,
+  fillCurrency,
+  isCurrencyCode,
   moveQuote,
   normalizeRates,
   officialBetween,
@@ -10,7 +12,7 @@ import {
   setPairRate,
   setQuote,
   settleInCurrency,
-  zeroSum,
+  roundZeroSum,
   type RatesMap,
 } from './currency.convert';
 import { splitShares } from './expense.split';
@@ -79,6 +81,40 @@ describe('rates', () => {
   });
 });
 
+describe('fillCurrency', () => {
+  const table: Record<string, number> = { TND: 1, DZD: 45, EUR: 0.3 }; // per TND
+  const ratio = (from: string, to: string) =>
+    table[from] && table[to] ? table[to] / table[from] : null;
+
+  it('adds a new currency at the official rate against the event currency', () => {
+    const street = setPairRate(official(), 'TND', 'DZD', 70, 'TND');
+    const rates = fillCurrency(street, 'EUR', 'DZD', ratio);
+    expect(rateBetween(rates, 'EUR', 'DZD')).toBeCloseTo(150);
+    expect(officialBetween(rates, 'EUR', 'TND')).toBeCloseTo(1 / 0.3);
+  });
+
+  it('fills the official rate later and keeps the rate that was typed', () => {
+    const down = fillCurrency(normalizeRates({}, 'TND'), 'DZD', 'TND', () => null);
+    const typed = setPairRate(down, 'TND', 'DZD', 70, 'TND');
+    // The event has moved to DZD since: TND anchors it instead.
+    const healed = fillCurrency(typed, 'DZD', 'DZD', ratio);
+    expect(rateBetween(healed, 'TND', 'DZD')).toBeCloseTo(70);
+    expect(officialBetween(healed, 'TND', 'DZD')).toBeCloseTo(45);
+  });
+
+  it('leaves an unknown code without a rate', () => {
+    const rates = fillCurrency(official(), 'XXX', 'TND', ratio);
+    expect(rates.XXX).toEqual({ value: null, official: null });
+  });
+});
+
+describe('isCurrencyCode', () => {
+  it('accepts only the codes the app offers', () => {
+    expect(isCurrencyCode('DZD')).toBe(true);
+    for (const bad of ['ZZZ', 'dzd', 'DZ', '', null, 12]) expect(isCurrencyCode(bad)).toBe(false);
+  });
+});
+
 describe('settleInCurrency', () => {
   const rates = setPairRate(official(), 'TND', 'DZD', 70, 'TND');
   const expenses = [expense('ali', 90, 'TND'), expense('sami', 6000, 'DZD')];
@@ -117,6 +153,39 @@ describe('settleInCurrency', () => {
     expect(result.transactions).toEqual([]);
   });
 
+  it('treats the half cents left by payments as settled, in every currency', () => {
+    // 31.43 + 27.14 TND pays for 4100 DZD of debt at 70: 0.10 DZD short.
+    const paid = [
+      { fromId: 'nour', toId: 'ali', amount: 31.43, currency: 'TND' },
+      { fromId: 'nour', toId: 'sami', amount: 27.14, currency: 'TND' },
+    ];
+    for (const view of ['TND', 'DZD']) {
+      const { balances, transactions } = settleInCurrency(view, rates, people, expenses, paid);
+      expect(transactions).toEqual([]);
+      expect(balances.map((b) => b.amount)).toEqual([0, 0, 0]);
+    }
+  });
+
+  it('still shows a real small debt of someone who has not paid', () => {
+    const small = [expense('ali', 3, 'DZD'), expense('ali', 0.03, 'TND')];
+    for (const view of ['TND', 'DZD']) {
+      const { transactions } = settleInCurrency(view, rates, people, small, []);
+      expect(transactions.map((t) => t.to)).toEqual(['Ali', 'Ali']);
+    }
+  });
+
+  it('re-values a recorded payment when the rate is changed afterwards', () => {
+    const paid = [
+      { fromId: 'nour', toId: 'ali', amount: 2200, currency: 'DZD' },
+      { fromId: 'nour', toId: 'sami', amount: 1900, currency: 'DZD' },
+    ];
+    expect(settleInCurrency('DZD', rates, people, expenses, paid).transactions).toEqual([]);
+    const official45 = resetPair(rates, 'DZD', 'TND')!;
+    const { transactions } = settleInCurrency('DZD', official45, people, expenses, paid);
+    // At 45 Ali's 90 TND is worth 4050 DZD, not 6300: he was overpaid by 1500.
+    expect(transactions.map((t) => [t.from, t.amount])).toEqual([['Ali', 750], ['Ali', 750]]);
+  });
+
   it('always produces balances that sum to zero', () => {
     const odd = setPairRate(official(), 'TND', 'DZD', 44.37, 'TND');
     const many = [
@@ -133,14 +202,13 @@ describe('settleInCurrency', () => {
   });
 });
 
-describe('zeroSum', () => {
-  it('moves a stray cent onto the biggest balance', () => {
-    const fixed = zeroSum([
-      { participantId: 'a', name: 'A', amount: 10.01 },
-      { participantId: 'b', name: 'B', amount: -4 },
-      { participantId: 'c', name: 'C', amount: -6 },
-    ]);
-    expect(fixed.map((b) => b.amount)).toEqual([10, -4, -6]);
+describe('roundZeroSum', () => {
+  it('takes the stray cent from whoever was rounded the furthest', () => {
+    expect(roundZeroSum([10.006, -4.002, -6.004])).toEqual([10, -4, -6]);
+  });
+
+  it('rounds nobody away and leaves a zero at zero', () => {
+    expect(roundZeroSum([0.006, 0.006, -0.012, 0])).toEqual([0.01, 0.01, -0.02, 0]);
   });
 });
 
