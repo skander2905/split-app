@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
-import { api, type RatePreview } from '@/lib/api';
+import { api, ApiError, type RatePreview } from '@/lib/api';
+import { forgetEvent, rememberEvent } from '@/lib/recentEvents';
 import type { EventData, Expense, HistoryEntry, Participant, Settlement } from '@/types';
 
 export interface ExpenseInput {
@@ -65,7 +66,10 @@ export function useEvent(slug: string): UseEventReturn {
       setEvent(eventData);
       setSettlement(settlementData);
       setHistory(historyData);
+      rememberEvent(eventData);
     } catch (err) {
+      // Only a 404 means the event is gone; a network or server error may pass.
+      if (err instanceof ApiError && err.status === 404) forgetEvent(slug);
       setError(err instanceof Error ? err.message : 'Failed to load event.');
     } finally {
       setLoading(false);
@@ -93,6 +97,7 @@ export function useEvent(slug: string): UseEventReturn {
   const renameEvent = async (name: string): Promise<void> => {
     const updated = await api.events.rename(slug, name);
     setEvent((prev) => (prev ? { ...prev, name: updated.name } : prev));
+    rememberEvent({ slug, name: updated.name });
   };
 
   // ── Currency & rates ───────────────────────────────────────────────────────
