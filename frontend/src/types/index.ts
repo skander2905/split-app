@@ -29,6 +29,12 @@ export interface RateEntry {
   official: number | null;
   /** How the rate was last typed, e.g. "10 DZD = …". */
   quote?: RateQuote;
+  /** A rate typed by hand: "1 of this currency = `rate` of `to`". */
+  typed?: { to: string; rate: number };
+  /** Where the rate against the event currency comes from. */
+  source?: 'official' | 'typed' | 'exchanges';
+  /** The currency the event was created in. Absent on a server that does not track sources. */
+  home?: true;
 }
 
 export interface RateQuote {

@@ -32,6 +32,8 @@ model Exchange {
   to         String
   toAmount   Float
   createdAt  DateTime @default(now())
+
+  @@index([eventId])
 }
 
 model Participant {

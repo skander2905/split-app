@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
   addCurrency,
-  applyExchanges,
   exchangeTotals,
   fillCurrency,
   isCurrencyCode,
@@ -10,11 +9,12 @@ import {
   officialBetween,
   quoteFor,
   rateBetween,
-  resetPair,
-  setPairRate,
+  rebuildRates,
   setQuote,
   settleInCurrency,
   roundZeroSum,
+  typeRate,
+  untypeRate,
   type RatesMap,
 } from './currency.convert';
 import { splitShares } from './expense.split';
@@ -32,6 +32,13 @@ const expense = (paidById: string, amount: number, currency: string) => ({
   currency,
   splits: splitShares(amount, ids),
 });
+
+// No rate source in these tests: official rates are the ones already in the map.
+const noFeed = () => null;
+const setPairRate = (rates: RatesMap, from: string, to: string, rate: number, currency: string) =>
+  typeRate(rates, [], from, to, rate, currency, noFeed);
+const resetPair = (rates: RatesMap, code: string, currency: string) =>
+  untypeRate(rates, [], code, currency, noFeed);
 
 /** TND event, DZD added at the official 45 DZD per TND. */
 const official = (): RatesMap =>
@@ -67,7 +74,7 @@ describe('rates', () => {
     expect(rateBetween(custom, 'TND', 'DZD')).toBeCloseTo(70);
     expect(rateBetween(custom, 'DZD', 'TND')).toBeCloseTo(1 / 70);
     expect(officialBetween(custom, 'TND', 'DZD')).toBeCloseTo(45);
-    expect(rateBetween(resetPair(custom, 'DZD', 'TND')!, 'TND', 'DZD')).toBeCloseTo(45);
+    expect(rateBetween(resetPair(custom, 'DZD', 'TND'), 'TND', 'DZD')).toBeCloseTo(45);
   });
 
   it('moves only the edited pair when the event has three currencies', () => {
@@ -114,72 +121,24 @@ describe('exchanges', () => {
   const table: Record<string, number> = { TND: 1, DZD: 45, EUR: 0.3 }; // per TND
   const ratio = (from: string, to: string) =>
     table[from] && table[to] ? table[to] / table[from] : null;
-  const withAll = (eventCurrency: string) =>
-    ['DZD', 'EUR'].reduce(
-      (rates, c) => fillCurrency(rates, c, eventCurrency, ratio),
-      normalizeRates({}, 'TND'),
-    );
   const x = (from: string, fromAmount: number, to: string, toAmount: number) => ({
     from, fromAmount, to, toAmount,
   });
 
-  it('uses the average of two exchanges at different rates', () => {
-    const log = [x('EUR', 50, 'DZD', 13550), x('EUR', 50, 'DZD', 13750)];
+  it('adds up a pair in the direction of its oldest exchange', () => {
+    const log = [x('EUR', 50, 'DZD', 13550), x('TND', 10, 'EUR', 3), x('DZD', 13750, 'EUR', 50)];
     expect(exchangeTotals(log, 'DZD', 'EUR')).toEqual({
       from: 'EUR', to: 'DZD', given: 100, got: 27300, count: 2,
     });
-    const rates = applyExchanges(withAll('TND'), log, 'EUR', 'DZD', 'DZD');
-    expect(rateBetween(rates, 'EUR', 'DZD')).toBeCloseTo(273);
-    // Shown as the totals: 100 EUR = 27300 DZD.
-    expect(quoteFor(rates, 'EUR', 'DZD')).toEqual({ from: 'EUR', amount: 100 });
-  });
-
-  it('counts an exchange back the other way in the same average', () => {
-    const log = [x('EUR', 100, 'DZD', 27000), x('DZD', 2800, 'EUR', 10)];
-    const rates = applyExchanges(withAll('TND'), log, 'DZD', 'EUR', 'DZD');
-    expect(rateBetween(rates, 'EUR', 'DZD')).toBeCloseTo(29800 / 110);
-  });
-
-  it('keeps the event currency fixed and moves the other one', () => {
-    const before = withAll('TND');
-    const rates = applyExchanges(before, [x('TND', 100, 'DZD', 7000)], 'TND', 'DZD', 'TND');
-    expect(rates.TND).toEqual(before.TND);
-    expect(rateBetween(rates, 'TND', 'DZD')).toBeCloseTo(70);
-    expect(rateBetween(rates, 'EUR', 'TND')).toBeCloseTo(1 / 0.3); // untouched
-  });
-
-  it('between two other currencies, moves the one that was received', () => {
-    const before = withAll('TND');
-    const rates = applyExchanges(before, [x('EUR', 100, 'DZD', 27300)], 'DZD', 'EUR', 'TND');
-    expect(rates.EUR).toEqual(before.EUR);
-    expect(rateBetween(rates, 'EUR', 'DZD')).toBeCloseTo(273);
-    expect(rateBetween(rates, 'TND', 'DZD')).toBeCloseTo(273 * 0.3);
-  });
-
-  it('goes back to the official rate when the last exchange is removed', () => {
-    const street = applyExchanges(withAll('TND'), [x('TND', 100, 'DZD', 7000)], 'TND', 'DZD', 'TND');
-    const rates = applyExchanges(street, [], 'TND', 'DZD', 'TND');
-    expect(rateBetween(rates, 'TND', 'DZD')).toBeCloseTo(45);
-  });
-
-  it('ignores exchanges between other pairs', () => {
-    const log = [x('EUR', 100, 'DZD', 27300), x('TND', 100, 'EUR', 29)];
-    const rates = applyExchanges(withAll('TND'), log, 'TND', 'EUR', 'TND');
-    expect(rateBetween(rates, 'TND', 'EUR')).toBeCloseTo(0.29);
-    expect(rateBetween(rates, 'TND', 'DZD')).toBeCloseTo(45);
-  });
-
-  it('gives the rate to a currency that had none', () => {
-    const down = fillCurrency(normalizeRates({}, 'TND'), 'DZD', 'TND', () => null);
-    const rates = applyExchanges(down, [x('TND', 100, 'DZD', 7000)], 'TND', 'DZD', 'TND');
-    expect(rateBetween(rates, 'TND', 'DZD')).toBeCloseTo(70);
+    expect(exchangeTotals(log, 'TND', 'DZD')).toBeNull();
   });
 
   it('settles a trip at the averaged rate', () => {
-    const rates = applyExchanges(
-      withAll('TND'),
+    const rates = rebuildRates(
+      normalizeRates({}, 'TND'),
       [x('TND', 50, 'DZD', 3400), x('TND', 50, 'DZD', 3600)],
-      'TND', 'DZD', 'TND',
+      'TND',
+      ratio,
     );
     const { transactions } = settleInCurrency(
       'DZD', rates, people, [expense('ali', 90, 'TND'), expense('sami', 6000, 'DZD')], [],
@@ -263,7 +222,7 @@ describe('settleInCurrency', () => {
       { fromId: 'nour', toId: 'sami', amount: 1900, currency: 'DZD' },
     ];
     expect(settleInCurrency('DZD', rates, people, expenses, paid).transactions).toEqual([]);
-    const official45 = resetPair(rates, 'DZD', 'TND')!;
+    const official45 = resetPair(rates, 'DZD', 'TND');
     const { transactions } = settleInCurrency('DZD', official45, people, expenses, paid);
     // At 45 Ali's 90 TND is worth 4050 DZD, not 6300: he was overpaid by 1500.
     expect(transactions.map((t) => [t.from, t.amount])).toEqual([['Ali', 750], ['Ali', 750]]);
@@ -305,7 +264,7 @@ describe('rate quote', () => {
   it('keeps "10 DZD = 0.14 TND" as typed, through a reset', () => {
     expect(rateBetween(quoted, 'DZD', 'TND')! * 10).toBeCloseTo(0.14);
     expect(quoteFor(quoted, 'DZD', 'TND')).toEqual({ from: 'DZD', amount: 10 });
-    expect(quoteFor(resetPair(quoted, 'DZD', 'TND')!, 'DZD', 'TND')).toEqual({
+    expect(quoteFor(resetPair(quoted, 'DZD', 'TND'), 'DZD', 'TND')).toEqual({
       from: 'DZD',
       amount: 10,
     });

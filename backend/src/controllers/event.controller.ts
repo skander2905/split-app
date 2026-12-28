@@ -5,9 +5,9 @@ import { ratesService } from '../services/rates.service';
 import { historyService } from '../services/history.service';
 import {
   DEFAULT_CURRENCY,
-  fillCurrency,
   isCurrencyCode,
   moveQuote,
+  rebuildRates,
 } from '../services/currency.convert';
 
 type EventRates = Parameters<typeof ratesService.ensure>[0];
@@ -54,15 +54,19 @@ export const eventController = {
         }
         const ratio = await ratesService.official();
         type Switched = 'same' | 'no-rate' | { from: string };
-        const switched = await ratesService.update<Switched>(existing.id, (current) => {
+        const switched = await ratesService.update<Switched>(existing.id, async (current, tx) => {
           if (current.currency === currency) return { result: 'same' };
-          const rates = fillCurrency(current.rates, currency, current.currency, ratio);
-          if (rates[currency]?.value == null) return { result: 'no-rate' };
-          return {
+          const exchanges = await ratesService.exchanges(tx, existing.id);
+          const known = rebuildRates(current.rates, exchanges, current.currency, ratio, [currency]);
+          if (known[currency]?.value == null) return { result: 'no-rate' };
+          // No rate changes; only what each one is shown against.
+          const rates = rebuildRates(
+            moveQuote(known, current.currency, currency),
+            exchanges,
             currency,
-            rates: moveQuote(rates, current.currency, currency),
-            result: { from: current.currency },
-          };
+            ratio,
+          );
+          return { currency, rates, result: { from: current.currency } };
         });
         if (switched === 'no-rate') {
           return res.status(503).json({

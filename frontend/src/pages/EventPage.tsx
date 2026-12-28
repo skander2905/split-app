@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useEvent, type ExchangeInput, type ExpenseInput } from '@/hooks/useEvent';
+import type { RatePreview } from '@/lib/api';
 import { formatCurrency } from '@/lib/utils';
 import {
   COMMON_CURRENCIES,
@@ -30,9 +31,11 @@ import {
   exchangePairs,
   exchangeRateText,
   formatRate,
+  hasTypedRate,
   isCustomRate,
   quoteFor,
   rateBetween,
+  rateText,
 } from '@/lib/currencies';
 import type {
   CurrencySnapshot,
@@ -701,8 +704,6 @@ interface RateRowProps {
   onReset: (code: string) => Promise<void>;
   /** Recorded payments: a new rate changes what each of them is worth. */
   paymentCount: number;
-  /** Average of the logged exchanges for this pair (event currency per 1 `code`), if any. */
-  exchangeRate: number | null;
 }
 
 function RateRow({
@@ -712,7 +713,6 @@ function RateRow({
   onSet,
   onReset,
   paymentCount,
-  exchangeRate,
 }: RateRowProps) {
   const known = rateBetween(rates, code, eventCurrency);
   const quote = quoteFor(rates, code, eventCurrency);
@@ -735,8 +735,8 @@ function RateRow({
 
   const missing = known == null;
   const custom = isCustomRate(rates, code, eventCurrency);
-  const fromExchanges =
-    known != null && exchangeRate != null && Math.abs(known / exchangeRate - 1) < 1e-9;
+  const fromExchanges = rates[code]?.source === 'exchanges';
+  const typed = hasTypedRate(rates, code, eventCurrency);
   const dirty =
     (amountDraft != null && amountDraft !== savedAmount) || (draft != null && draft !== shown);
 
@@ -784,7 +784,7 @@ function RateRow({
           step="any"
           min="0"
           aria-label={`Amount in ${from}`}
-          className="h-8 w-16 px-2 tabular-nums"
+          className={`h-8 px-2 tabular-nums ${savedAmount.length > 4 ? 'w-24' : 'w-16'}`}
           value={amountDraft ?? savedAmount}
           onChange={(e) => setAmountDraft(e.target.value)}
           disabled={busy}
@@ -834,13 +834,13 @@ function RateRow({
                       ? 'Custom'
                       : 'Official'}
               </Badge>
-              {(missing || custom) && (
+              {(missing || typed) && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7 text-muted-foreground"
-                  title="Use the official rate"
+                  title={missing ? 'Use the official rate' : 'Undo the rate typed by hand'}
                   disabled={busy}
                   onClick={() => changeRate(() => onReset(code))}
                 >
@@ -893,9 +893,16 @@ interface AddExchangeDialogProps {
   pinned: string[];
   paymentCount: number;
   onAdd: (data: ExchangeInput) => Promise<void>;
+  onPreview: (data: ExchangeInput) => Promise<RatePreview[]>;
 }
 
-function AddExchangeDialog({ defaults, pinned, paymentCount, onAdd }: AddExchangeDialogProps) {
+function AddExchangeDialog({
+  defaults,
+  pinned,
+  paymentCount,
+  onAdd,
+  onPreview,
+}: AddExchangeDialogProps) {
   const [open, setOpen] = useState(false);
   const [from, setFrom] = useState(defaults.from);
   const [to, setTo] = useState(defaults.to);
@@ -907,6 +914,23 @@ function AddExchangeDialog({ defaults, pinned, paymentCount, onAdd }: AddExchang
   const fromAmount = parseFloat(gave);
   const toAmount = parseFloat(got);
   const valid = fromAmount > 0 && toAmount > 0 && from !== to;
+
+  // What saving would do to the rates in use; null while it is not known.
+  const [preview, setPreview] = useState<RatePreview[] | null>(null);
+  useEffect(() => {
+    setPreview(null);
+    if (!open || !valid) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      onPreview({ from, fromAmount, to, toAmount })
+        .then((changes) => !stale && setPreview(changes))
+        .catch(() => {}); // saving will say what is wrong
+    }, 300);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [open, valid, from, to, fromAmount, toAmount]);
 
   // Picking the currency of the other side swaps the two.
   const pickFrom = (code: string) => {
@@ -998,12 +1022,30 @@ function AddExchangeDialog({ defaults, pinned, paymentCount, onAdd }: AddExchang
           {side('exchange-got', 'You got', to, pickTo, got, setGot)}
 
           {valid && (
-            <p className="text-sm text-muted-foreground">
-              Rate of this exchange:{' '}
-              <span className="font-medium text-foreground tabular-nums">
-                {exchangeRateText(from, fromAmount, to, toAmount)}
-              </span>
-            </p>
+            <div className="text-sm text-muted-foreground space-y-1">
+              <p>
+                Rate of this exchange:{' '}
+                <span className="font-medium text-foreground tabular-nums">
+                  {exchangeRateText(from, fromAmount, to, toAmount)}
+                </span>
+              </p>
+              {preview &&
+                (preview.length === 0 ? (
+                  <p>The rates in use stay as they are.</p>
+                ) : (
+                  <p>
+                    After saving:{' '}
+                    {preview.map((change, i) => (
+                      <span key={`${change.from}-${change.to}`}>
+                        {i > 0 && ', '}
+                        <span className="font-medium text-foreground tabular-nums">
+                          {rateText(change.from, change.to, change.rate)}
+                        </span>
+                      </span>
+                    ))}
+                  </p>
+                ))}
+            </div>
           )}
           {paymentCount > 0 && (
             <p className="text-xs text-muted-foreground">
@@ -1025,22 +1067,27 @@ function AddExchangeDialog({ defaults, pinned, paymentCount, onAdd }: AddExchang
 
 interface ExchangeLogProps {
   exchanges: Exchange[];
+  rates: RatesMap;
   eventCurrency: string;
   usedCurrencies: string[];
   paymentCount: number;
   onAdd: (data: ExchangeInput) => Promise<void>;
+  onPreview: (data: ExchangeInput) => Promise<RatePreview[]>;
   onRemove: (exchangeId: string) => Promise<void>;
 }
 
 function ExchangeLog({
   exchanges,
+  rates,
   eventCurrency,
   usedCurrencies,
   paymentCount,
   onAdd,
+  onPreview,
   onRemove,
 }: ExchangeLogProps) {
   const [removing, setRemoving] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<Exchange | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // A new exchange is most often like the last one.
@@ -1049,7 +1096,14 @@ function ExchangeLog({
     usedCurrencies.find((c) => c !== eventCurrency) ??
     COMMON_CURRENCIES.find((c) => c !== eventCurrency)!;
   const defaults = last ? { from: last.from, to: last.to } : { from: eventCurrency, to: other };
-  const averages = exchangePairs(exchanges).filter((pair) => pair.count > 1);
+  // A pair is not in use when a typed rate, or the other rates, already fix it.
+  const pairs = exchangePairs(exchanges).map((pair) => {
+    const stored = rateBetween(rates, pair.from, pair.to);
+    const inUse = stored == null || Math.abs(stored / (pair.got / pair.given) - 1) < 1e-9;
+    const typed = rates[pair.from]?.typed?.to === pair.to || rates[pair.to]?.typed?.to === pair.from;
+    return { ...pair, inUse, typed };
+  });
+  const noted = pairs.filter((pair) => pair.count > 1 || !pair.inUse);
 
   const remove = async (id: string) => {
     setRemoving(id);
@@ -1077,6 +1131,7 @@ function ExchangeLog({
           pinned={usedCurrencies}
           paymentCount={paymentCount}
           onAdd={onAdd}
+          onPreview={onPreview}
         />
       </div>
 
@@ -1101,7 +1156,7 @@ function ExchangeLog({
                 className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
                 title="Remove this exchange"
                 disabled={removing != null}
-                onClick={() => remove(x.id)}
+                onClick={() => (paymentCount > 0 ? setConfirming(x) : remove(x.id))}
               >
                 {removing === x.id ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1113,15 +1168,45 @@ function ExchangeLog({
           ))}
         </ul>
       )}
-      {averages.map((pair) => (
+      {noted.map((pair) => (
         <p key={`${pair.from}-${pair.to}`} className="text-xs text-muted-foreground tabular-nums">
-          Average of {pair.count}:{' '}
-          <span className="font-medium text-foreground">
+          {pair.count > 1 ? `Average of ${pair.count}: ` : ''}
+          <span className={pair.inUse ? 'font-medium text-foreground' : 'line-through'}>
             {exchangeRateText(pair.from, pair.given, pair.to, pair.got)}
           </span>
+          {!pair.inUse &&
+            (pair.typed
+              ? ' · not in use: the rate typed by hand comes first'
+              : ' · not in use: your other rates already set this pair')}
         </p>
       ))}
       {error && <p className="text-xs text-destructive">{error}</p>}
+
+      <AlertDialog open={confirming != null} onOpenChange={(open) => !open && setConfirming(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove this exchange?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The rate is worked out again without it.{' '}
+              {paymentCount === 1
+                ? '1 recorded payment will be counted'
+                : `${paymentCount} recorded payments will be counted`}{' '}
+              at the new rate. Debts that were settled can come back.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (confirming) remove(confirming.id);
+                setConfirming(null);
+              }}
+            >
+              Remove
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -1143,6 +1228,7 @@ export default function EventPage() {
     setRate,
     resetRate,
     addExchange,
+    previewExchange,
     removeExchange,
     addParticipant,
     removeParticipant,
@@ -1280,12 +1366,6 @@ export default function EventPage() {
     ]),
   ];
   const otherCurrencies = usedCurrencies.filter((c) => c !== event.currency);
-  // Event currency per 1 unit, for each currency exchanged against it.
-  const exchangeRates: Record<string, number> = {};
-  for (const pair of exchangePairs(event.exchanges ?? [])) {
-    if (pair.to === event.currency) exchangeRates[pair.from] = pair.got / pair.given;
-    if (pair.from === event.currency) exchangeRates[pair.to] = pair.given / pair.got;
-  }
   const missingRates = settlement?.missingRates ?? [];
   // Settlement amounts come back in the currency they were computed in.
   const settleCurrency = settlement?.currency ?? event.currency;
@@ -1578,7 +1658,6 @@ export default function EventPage() {
                     onSet={setRate}
                     onReset={resetRate}
                     paymentCount={payments.length}
-                    exchangeRate={exchangeRates[code] ?? null}
                   />
                 ))}
               </ul>
@@ -1601,10 +1680,12 @@ export default function EventPage() {
           {event.exchanges && (
             <ExchangeLog
               exchanges={event.exchanges}
+              rates={event.rates}
               eventCurrency={event.currency}
               usedCurrencies={usedCurrencies}
               paymentCount={payments.length}
               onAdd={addExchange}
+              onPreview={previewExchange}
               onRemove={removeExchange}
             />
           )}

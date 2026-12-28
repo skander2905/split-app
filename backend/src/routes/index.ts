@@ -19,6 +19,7 @@ router.get('/events/:slug/settlements', eventController.getSettlements);
 router.put('/events/:slug/rates', rateController.set);
 router.delete('/events/:slug/rates/:code', rateController.reset);
 router.post('/events/:slug/exchanges', exchangeController.add);
+router.post('/events/:slug/exchanges/preview', exchangeController.preview);
 router.delete('/events/:slug/exchanges/:exchangeId', exchangeController.remove);
 
 // ── Participants ──────────────────────────────────────────────────────────────

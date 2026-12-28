@@ -3,8 +3,8 @@ import {
   addCurrency,
   normalizeRates,
   rateBetween,
-  setPairRate,
   settleInCurrency,
+  typeRate,
   type RatesMap,
 } from './currency.convert';
 import { settlementCap, type ParticipantInput } from './settlement.algorithm';
@@ -41,7 +41,7 @@ function randomTrip(seed: number, wide = false) {
     rates = addCurrency(rates, c, 'TND', OFFICIAL[c]);
     if (rand() < 0.6) {
       const street = wide ? 0.2 + rand() * 4.8 : 0.5 + rand();
-      rates = setPairRate(rates, c, 'TND', OFFICIAL[c] * street, 'TND');
+      rates = typeRate(rates, [], c, 'TND', OFFICIAL[c] * street, 'TND', () => null);
     }
   }
 

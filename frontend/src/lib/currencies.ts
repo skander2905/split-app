@@ -39,6 +39,22 @@ export function isCustomRate(rates: RatesMap, code: string, eventCurrency: strin
   return Math.abs(rate / (a / b) - 1) > 1e-9;
 }
 
+/** True when the reset button has a typed rate to undo for this row. */
+export function hasTypedRate(rates: RatesMap, code: string, eventCurrency: string): boolean {
+  // A server that does not track sources: any rate off the official one was typed.
+  if (!Object.values(rates).some((entry) => entry.home)) {
+    return isCustomRate(rates, code, eventCurrency);
+  }
+  return rates[code]?.typed != null || rates[eventCurrency]?.typed?.to === code;
+}
+
+/** "1 EUR = 273 DZD", the stronger currency on the left. */
+export function rateText(from: string, to: string, rate: number): string {
+  return rate >= 1
+    ? `1 ${from} = ${formatRate(rate)} ${to}`
+    : `1 ${to} = ${formatRate(1 / rate)} ${from}`;
+}
+
 /** How the `code`/event pair was last typed, if that still names one of the two. */
 export function quoteFor(rates: RatesMap, code: string, eventCurrency: string): RateQuote | null {
   const quote = rates[code]?.quote;
@@ -69,10 +85,7 @@ export function exchangeRateText(
   to: string,
   toAmount: number,
 ): string {
-  const rate = toAmount / fromAmount;
-  return rate >= 1
-    ? `1 ${from} = ${formatRate(rate)} ${to}`
-    : `1 ${to} = ${formatRate(1 / rate)} ${from}`;
+  return rateText(from, to, toAmount / fromAmount);
 }
 
 export function formatRate(rate: number): string {
