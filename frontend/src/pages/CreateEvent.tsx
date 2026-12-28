@@ -2,12 +2,14 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { SplitSquareVertical, Users, BarChart3, Undo2 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { rememberEvent } from '@/lib/recentEvents';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { CurrencySelect } from '@/components/CurrencySelect';
+import { RecentEvents } from '@/components/RecentEvents';
 import { DEFAULT_CURRENCY } from '@/lib/currencies';
 
 const FEATURES = [
@@ -45,6 +47,7 @@ export default function CreateEvent() {
 
     try {
       const event = await api.events.create(trimmed, currency);
+      rememberEvent(event);
       navigate(`/event/${event.slug}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong.');
@@ -117,6 +120,8 @@ export default function CreateEvent() {
           </form>
         </CardContent>
       </Card>
+
+      <RecentEvents />
 
       {/* Feature highlights */}
       <div className="mt-10 w-full max-w-md grid gap-3">

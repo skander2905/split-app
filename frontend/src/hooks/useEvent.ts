@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
-import { api, type RatePreview } from '@/lib/api';
+import { api, ApiError, type RatePreview } from '@/lib/api';
+import { forgetEvent, rememberEvent, syncRecentEventName } from '@/lib/recentEvents';
 import type { EventData, Expense, HistoryEntry, Participant, Settlement } from '@/types';
 
 export interface ExpenseInput {
@@ -58,22 +59,30 @@ export function useEvent(slug: string): UseEventReturn {
   const fetchAll = useCallback(async () => {
     try {
       const [eventData, settlementData, historyData] = await Promise.all([
-        api.events.get(slug),
+        api.events.get(slug).catch((err) => {
+          // Only a 404 means the event is gone; a network or server error may pass.
+          if (err instanceof ApiError && err.status === 404) forgetEvent(slug);
+          throw err;
+        }),
         api.events.getSettlements(slug),
         api.history.get(slug),
       ]);
       setEvent(eventData);
       setSettlement(settlementData);
       setHistory(historyData);
+      syncRecentEventName(slug, eventData.name);
+      return eventData;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load event.');
+      return null;
     } finally {
       setLoading(false);
     }
   }, [slug]);
 
   useEffect(() => {
-    fetchAll();
+    // Only opening the page counts as "opened"; later reloads must not re-add a forgotten event.
+    fetchAll().then((loaded) => loaded && rememberEvent(loaded));
   }, [fetchAll]);
 
   // ── Helpers ────────────────────────────────────────────────────────────────
@@ -93,6 +102,7 @@ export function useEvent(slug: string): UseEventReturn {
   const renameEvent = async (name: string): Promise<void> => {
     const updated = await api.events.rename(slug, name);
     setEvent((prev) => (prev ? { ...prev, name: updated.name } : prev));
+    syncRecentEventName(slug, updated.name);
   };
 
   // ── Currency & rates ───────────────────────────────────────────────────────

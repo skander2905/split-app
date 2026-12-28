@@ -24,7 +24,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { useEvent, type ExchangeInput, type ExpenseInput } from '@/hooks/useEvent';
 import type { RatePreview } from '@/lib/api';
-import { formatCurrency } from '@/lib/utils';
+import { formatCurrency, relativeTime } from '@/lib/utils';
 import {
   COMMON_CURRENCIES,
   DEFAULT_CURRENCY,
@@ -83,19 +83,6 @@ import {
 import { Checkbox } from '@/components/ui/checkbox';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { CurrencySelect } from '@/components/CurrencySelect';
-
-// ─── Relative time helper ─────────────────────────────────────────────────────
-
-function relativeTime(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime();
-  const s = Math.floor(diff / 1000);
-  if (s < 60) return 'just now';
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
-  return `${Math.floor(h / 24)}d ago`;
-}
 
 // ─── Expense Form (shared by Add + Edit dialogs) ──────────────────────────────
 
