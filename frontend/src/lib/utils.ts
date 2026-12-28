@@ -7,8 +7,13 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export function formatCurrency(amount: number, currency = 'TND'): string {
-  return new Intl.NumberFormat('fr-TN', {
-    style: 'currency',
-    currency,
-  }).format(amount);
+  try {
+    return new Intl.NumberFormat('fr-TN', {
+      style: 'currency',
+      currency,
+    }).format(amount);
+  } catch {
+    // Intl throws on a malformed code; show the number rather than a blank page.
+    return `${amount.toFixed(2)} ${currency}`;
+  }
 }

@@ -2,7 +2,8 @@ import prisma from '../lib/prisma';
 import { Prisma } from '@prisma/client';
 import { addCurrency, type RatesMap } from './currency.convert';
 
-const SOURCE = 'https://open.er-api.com/v6/latest/USD';
+// Read lazily: .env is loaded after this module is imported.
+const source = () => process.env.RATES_URL ?? 'https://open.er-api.com/v6/latest/USD';
 const TTL_MS = 12 * 60 * 60 * 1000;
 const RETRY_MS = 60 * 1000;
 
@@ -17,7 +18,7 @@ async function officialTable(): Promise<Record<string, number> | null> {
   // Don't make every request wait on a source that just failed.
   if (now - failedAt < RETRY_MS) return table;
   try {
-    const res = await fetch(SOURCE, { signal: AbortSignal.timeout(8000) });
+    const res = await fetch(source(), { signal: AbortSignal.timeout(8000) });
     const body = (await res.json()) as { result?: string; rates?: Record<string, number> };
     if (!res.ok || body.result !== 'success' || !body.rates) throw new Error('Bad rates response');
     table = body.rates;

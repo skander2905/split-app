@@ -1,11 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
   addCurrency,
+  moveQuote,
   normalizeRates,
   officialBetween,
+  quoteFor,
   rateBetween,
   resetPair,
   setPairRate,
+  setQuote,
   settleInCurrency,
   zeroSum,
   type RatesMap,
@@ -138,5 +141,39 @@ describe('zeroSum', () => {
       { participantId: 'c', name: 'C', amount: -6 },
     ]);
     expect(fixed.map((b) => b.amount)).toEqual([10, -4, -6]);
+  });
+});
+
+describe('rate quote', () => {
+  const quoted = setQuote(
+    setPairRate(official(), 'DZD', 'TND', 0.14 / 10, 'TND'),
+    'DZD',
+    { from: 'DZD', amount: 10 },
+  );
+
+  it('keeps "10 DZD = 0.14 TND" as typed, through a reset', () => {
+    expect(rateBetween(quoted, 'DZD', 'TND')! * 10).toBeCloseTo(0.14);
+    expect(quoteFor(quoted, 'DZD', 'TND')).toEqual({ from: 'DZD', amount: 10 });
+    expect(quoteFor(resetPair(quoted, 'DZD', 'TND')!, 'DZD', 'TND')).toEqual({
+      from: 'DZD',
+      amount: 10,
+    });
+  });
+
+  it('follows the pair when the event switches to the other currency', () => {
+    const switched = moveQuote(quoted, 'TND', 'DZD');
+    expect(quoteFor(switched, 'TND', 'DZD')).toEqual({ from: 'DZD', amount: 10 });
+    expect(switched.DZD.quote).toBeUndefined();
+  });
+
+  it('ignores a quote about a currency that is no longer in the pair', () => {
+    const third = addCurrency(quoted, 'EUR', 'TND', 3.34);
+    // Event moves to EUR: the DZD quote was about TND, so the row falls back.
+    expect(quoteFor(moveQuote(third, 'TND', 'EUR'), 'DZD', 'EUR')).toEqual({
+      from: 'DZD',
+      amount: 10,
+    });
+    const tndFirst = setQuote(third, 'DZD', { from: 'TND', amount: 1 });
+    expect(quoteFor(tndFirst, 'DZD', 'EUR')).toBeNull();
   });
 });

@@ -1,4 +1,4 @@
-import type { RatesMap } from '@/types';
+import type { RateQuote, RatesMap } from '@/types';
 
 export const DEFAULT_CURRENCY = 'TND';
 
@@ -37,6 +37,12 @@ export function isCustomRate(rates: RatesMap, code: string, eventCurrency: strin
   if (rate == null) return false;
   if (a == null || b == null) return true;
   return Math.abs(rate / (a / b) - 1) > 1e-9;
+}
+
+/** How the `code`/event pair was last typed, if that still names one of the two. */
+export function quoteFor(rates: RatesMap, code: string, eventCurrency: string): RateQuote | null {
+  const quote = rates[code]?.quote;
+  return quote && (quote.from === code || quote.from === eventCurrency) ? quote : null;
 }
 
 export function formatRate(rate: number): string {

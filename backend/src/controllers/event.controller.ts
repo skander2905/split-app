@@ -3,12 +3,13 @@ import { eventService } from '../services/event.service';
 import { settlementService } from '../services/settlement.service';
 import { ratesService } from '../services/rates.service';
 import { historyService } from '../services/history.service';
-import { DEFAULT_CURRENCY, isCurrencyCode } from '../services/currency.convert';
+import { DEFAULT_CURRENCY, isCurrencyCode, moveQuote } from '../services/currency.convert';
 
 export const eventController = {
   async create(req: Request, res: Response, next: NextFunction) {
     try {
-      const { name, currency = DEFAULT_CURRENCY } = req.body;
+      const { name } = req.body;
+      const currency = req.body.currency ?? DEFAULT_CURRENCY;
       if (!name?.trim()) {
         return res.status(400).json({ error: 'Event name is required.' });
       }
@@ -25,7 +26,8 @@ export const eventController = {
   /** PATCH with `name` renames the event; with `currency` changes what it settles in. */
   async update(req: Request, res: Response, next: NextFunction) {
     try {
-      const { name, currency } = req.body;
+      const { name } = req.body;
+      const currency = req.body.currency ?? undefined;
       if (name === undefined && currency === undefined) {
         return res.status(400).json({ error: 'Nothing to update.' });
       }
@@ -45,7 +47,11 @@ export const eventController = {
             error: `Could not get the official rate for ${currency}. Try again in a minute.`,
           });
         }
-        await eventService.setCurrency(req.params.slug, currency, rates);
+        await eventService.setCurrency(
+          req.params.slug,
+          currency,
+          moveQuote(rates, existing.currency, currency),
+        );
         await historyService.recordSettingChange(
           existing.id,
           'CHANGE_CURRENCY',

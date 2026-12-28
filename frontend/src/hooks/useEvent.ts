@@ -22,7 +22,7 @@ interface UseEventReturn {
   addParticipant: (name: string) => Promise<Participant>;
   removeParticipant: (participantId: string) => Promise<void>;
   changeCurrency: (currency: string) => Promise<void>;
-  setRate: (from: string, to: string, rate: number) => Promise<void>;
+  setRate: (from: string, to: string, rate: number, amount: number) => Promise<void>;
   resetRate: (code: string) => Promise<void>;
   addExpense: (data: ExpenseInput) => Promise<Expense>;
   editExpense: (expenseId: string, data: ExpenseInput) => Promise<Expense>;
@@ -90,8 +90,13 @@ export function useEvent(slug: string): UseEventReturn {
     await refreshDerived();
   };
 
-  const setRate = async (from: string, to: string, rate: number): Promise<void> => {
-    const updated = await api.rates.set(slug, { from, to, rate });
+  const setRate = async (
+    from: string,
+    to: string,
+    rate: number,
+    amount: number,
+  ): Promise<void> => {
+    const updated = await api.rates.set(slug, { from, to, rate, amount });
     setEvent((prev) => (prev ? { ...prev, rates: updated.rates } : prev));
     await refreshDerived();
   };

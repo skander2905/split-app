@@ -24,7 +24,13 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { useEvent, type ExpenseInput } from '@/hooks/useEvent';
 import { formatCurrency } from '@/lib/utils';
-import { DEFAULT_CURRENCY, formatRate, isCustomRate, rateBetween } from '@/lib/currencies';
+import {
+  DEFAULT_CURRENCY,
+  formatRate,
+  isCustomRate,
+  quoteFor,
+  rateBetween,
+} from '@/lib/currencies';
 import type {
   CurrencySnapshot,
   Expense,
@@ -557,6 +563,7 @@ function HistoryLog({ history }: { history: HistoryEntry[] }) {
             ? null
             : ((entry.data ?? entry.prevData) as ExpenseSnapshot | null);
         const rate = isRate ? (entry.data as RateSnapshot | null) : null;
+        const rateAmount = rate?.amount ?? 1;
         const prevRate = isRate ? (entry.prevData as RateSnapshot | null)?.rate ?? null : null;
         const label = isParticipant
           ? (entry.data as ParticipantSnapshot | null)?.name ?? '—'
@@ -565,7 +572,9 @@ function HistoryLog({ history }: { history: HistoryEntry[] }) {
               (entry.data as CurrencySnapshot | null)?.currency ?? '?'
             }`
           : rate
-          ? `1 ${rate.from} = ${rate.rate != null ? formatRate(rate.rate) : '?'} ${rate.to}`
+          ? `${rateAmount} ${rate.from} = ${
+              rate.rate != null ? formatRate(rate.rate * rateAmount) : '?'
+            } ${rate.to}`
           : expenseSnap?.title ?? '—';
 
         return (
@@ -584,7 +593,7 @@ function HistoryLog({ history }: { history: HistoryEntry[] }) {
               {rate && (
                 <span className="text-xs text-muted-foreground">
                   {rate.official ? ' · official' : ''}
-                  {prevRate != null ? ` · was ${formatRate(prevRate)}` : ''}
+                  {prevRate != null ? ` · was ${formatRate(prevRate * rateAmount)}` : ''}
                 </span>
               )}
             </span>
@@ -674,33 +683,47 @@ interface RateRowProps {
   code: string;
   eventCurrency: string;
   rates: RatesMap;
-  onSet: (from: string, to: string, rate: number) => Promise<void>;
+  onSet: (from: string, to: string, rate: number, amount: number) => Promise<void>;
   onReset: (code: string) => Promise<void>;
 }
 
 function RateRow({ code, eventCurrency, rates, onSet, onReset }: RateRowProps) {
   const known = rateBetween(rates, code, eventCurrency);
-  // Read it the way people say it: the stronger currency on the left.
+  const quote = quoteFor(rates, code, eventCurrency);
+  // Shown the way it was last typed, else the stronger currency on the left.
   const [flipped, setFlipped] = useState(false);
-  const codeOnLeft = (known == null || known >= 1) !== flipped;
+  const codeOnLeft = (quote ? quote.from === code : known == null || known >= 1) !== flipped;
   const [from, to] = codeOnLeft ? [code, eventCurrency] : [eventCurrency, code];
   const current = rateBetween(rates, from, to);
-  const shown = current != null ? formatRate(current) : '';
 
+  // "amount from = value to": both sides can be typed, e.g. 10 DZD = 0.14 TND.
+  const savedAmount = String(quote && quote.from === from ? quote.amount : 1);
+  const [amountDraft, setAmountDraft] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const amount = parseFloat(amountDraft ?? savedAmount);
+  const shown = current != null && amount > 0 ? formatRate(current * amount) : '';
+
   const missing = known == null;
   const custom = isCustomRate(rates, code, eventCurrency);
-  const dirty = draft != null && draft !== shown;
+  const dirty =
+    (amountDraft != null && amountDraft !== savedAmount) || (draft != null && draft !== shown);
+
+  const clearDrafts = () => {
+    setAmountDraft(null);
+    setDraft(null);
+    setError(null);
+  };
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
     setError(null);
     try {
       await action();
-      setDraft(null);
+      clearDrafts();
+      setFlipped(false); // the saved quote now carries the direction
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the rate.');
     } finally {
@@ -711,45 +734,57 @@ function RateRow({ code, eventCurrency, rates, onSet, onReset }: RateRowProps) {
   const save = (e: React.FormEvent) => {
     e.preventDefault();
     if (!dirty) return;
-    const rate = parseFloat(draft ?? '');
-    if (!(rate > 0)) return setError('Enter a rate above 0.');
-    run(() => onSet(from, to, rate));
+    if (!(amount > 0)) return setError('Enter an amount above 0.');
+    // Untouched right side: keep the exact rate, not its rounded display.
+    const rate = draft != null ? parseFloat(draft) / amount : current;
+    if (rate == null || !(rate > 0)) return setError('Enter a rate above 0.');
+    run(() => onSet(from, to, rate, amount));
   };
 
   return (
     <li className="rounded-lg border px-3 py-2.5">
       <form onSubmit={save} className="flex flex-wrap items-center gap-2">
-        <span className="text-sm font-medium tabular-nums shrink-0">1 {from} =</span>
+        <Input
+          type="number"
+          inputMode="decimal"
+          step="any"
+          min="0"
+          aria-label={`Amount in ${from}`}
+          className="h-8 w-16 px-2 tabular-nums"
+          value={amountDraft ?? savedAmount}
+          onChange={(e) => setAmountDraft(e.target.value)}
+          disabled={busy}
+        />
+        <span className="text-sm font-medium shrink-0">{from} =</span>
         <Input
           type="number"
           inputMode="decimal"
           step="any"
           min="0"
           placeholder="Rate"
-          aria-label={`${to} per 1 ${from}`}
-          className="h-8 w-28 tabular-nums"
+          aria-label={`Amount in ${to}`}
+          className="h-8 w-24 px-2 tabular-nums"
           value={draft ?? shown}
           onChange={(e) => setDraft(e.target.value)}
           disabled={busy}
         />
         <span className="text-sm font-medium shrink-0">{to}</span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="h-7 w-7 text-muted-foreground"
-          title="Swap direction"
-          disabled={busy}
-          onClick={() => {
-            setFlipped((f) => !f);
-            setDraft(null);
-            setError(null);
-          }}
-        >
-          <ArrowLeftRight className="h-3.5 w-3.5" />
-        </Button>
 
         <div className="ml-auto flex items-center gap-1.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 text-muted-foreground"
+            title="Swap direction"
+            disabled={busy}
+            onClick={() => {
+              setFlipped((f) => !f);
+              clearDrafts();
+            }}
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" />
+          </Button>
           {dirty ? (
             <Button type="submit" size="sm" className="h-8" disabled={busy}>
               {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Save'}
@@ -1229,7 +1264,7 @@ export default function EventPage() {
               </ul>
               <p className="text-xs text-muted-foreground">
                 Rates start at the official rate. Type the rate you really exchanged at to
-                replace it.
+                replace it, with any amount on the left (10, 100…).
                 {payments.length > 0 &&
                   ' Changing a rate also re-values the payments already recorded.'}
               </p>

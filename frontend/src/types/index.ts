@@ -27,6 +27,14 @@ export interface Expense {
 export interface RateEntry {
   value: number | null;
   official: number | null;
+  /** How the rate was last typed, e.g. "10 DZD = …". */
+  quote?: RateQuote;
+}
+
+export interface RateQuote {
+  /** Currency on the left of the "=". */
+  from: string;
+  amount: number;
 }
 
 export type RatesMap = Record<string, RateEntry>;
@@ -111,6 +119,8 @@ export interface RateSnapshot {
   from: string;
   to: string;
   rate: number | null;
+  /** Left-hand amount it was typed with; 1 when absent. */
+  amount?: number;
   official?: boolean;
 }
 

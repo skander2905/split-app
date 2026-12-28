@@ -25,6 +25,8 @@ export interface RateSnapshot {
   from: string;
   to: string;
   rate: number | null;
+  /** Left-hand amount it was typed with ("10 from = …"); 1 when absent. */
+  amount?: number;
   official?: boolean;
 }
 
